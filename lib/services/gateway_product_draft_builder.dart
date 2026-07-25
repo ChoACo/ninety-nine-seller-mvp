@@ -1,8 +1,10 @@
 import '../config/shop_mode.dart';
+import '../catalog/bunjang_category_metadata.dart';
 import '../models/product_draft.dart';
 import '../models/recognition/photo_quality.dart';
 import '../models/recognition/recognition_contracts.dart';
 import 'gateway_recognition_result.dart';
+import 'brand_normalizer.dart';
 
 /// Converts evidence into an editable local draft without inventing values.
 ///
@@ -29,9 +31,15 @@ class GatewayProductDraftBuilder {
       );
     }
     final evidence = recognition.evidence;
-    final brand = _usableValue(evidence.brand);
+    final brand = const BrandNormalizer().normalize(
+      _usableValue(evidence.brand),
+    );
     final itemType = _usableValue(evidence.itemType);
     final categoryLabel = _usableValue(evidence.categoryLabel);
+    final categoryId = _confirmedCategoryId(evidence.categoryId);
+    final categoryMetadata = categoryId == null
+        ? null
+        : BunjangCategoryMetadataCatalog.byId[categoryId];
     final labelSize = _usableValue(evidence.labelSize);
     final recommendedSize = _usableValue(evidence.recommendedSize);
     final target = _usableValue(evidence.target);
@@ -58,16 +66,16 @@ class GatewayProductDraftBuilder {
       imagePaths: List<String>.unmodifiable(managedImagePaths),
       brand: brand ?? '',
       itemName: itemName,
-      categoryLarge: '',
-      categorySmall: categoryLabel ?? itemType ?? '',
+      categoryLarge: categoryMetadata?.displayPath ?? '',
+      categorySmall: categoryMetadata?.categoryId ?? '',
       target: target ?? '',
       color: color ?? '',
       labelSize: labelSize ?? '',
       recommendedSize: recommendedSize ?? '',
       material: material ?? '',
-      conditionScore: 0,
+      conditionScore: _conditionScore(_usableValue(evidence.condition)),
       defects: defects ?? '',
-      innerTagInfo: '',
+      innerTagInfo: _visibleLabelText(evidence),
       modelNo: modelNumber ?? '',
       madeIn: madeIn ?? '',
       estimatedYear: estimatedYear ?? '',
@@ -83,7 +91,7 @@ class GatewayProductDraftBuilder {
         modelNumber: modelNumber,
       ),
       tags: _uniqueNonEmpty([brand, itemName, color]),
-      reviewRequired: true,
+      reviewRequired: issues.isNotEmpty,
       reviewReason: issues.join('\n'),
       authenticityConfidence: 0,
       shopMode: shopMode,
@@ -92,6 +100,33 @@ class GatewayProductDraftBuilder {
       reanalysisPending: false,
     );
   }
+}
+
+int _conditionScore(String? value) {
+  final normalized = value?.toLowerCase().trim() ?? '';
+  if (normalized.isEmpty) return 0;
+  if (RegExp(r'새상품|미사용|택.?채').hasMatch(normalized)) return 10;
+  if (RegExp(r'매우.?좋|거의.?없|최상').hasMatch(normalized)) return 9;
+  if (RegExp(r'좋음|양호|적음').hasMatch(normalized)) return 8;
+  if (RegExp(r'사용감|보통').hasMatch(normalized)) return 6;
+  if (RegExp(r'하자|오염|손상|많음').hasMatch(normalized)) return 4;
+  return 5;
+}
+
+String _visibleLabelText(GatewayRecognitionEvidence evidence) {
+  final labelRoles = <PhotoRole>{
+    PhotoRole.brandLabel,
+    PhotoRole.careLabel,
+    PhotoRole.sizeLabel,
+    PhotoRole.modelNumber,
+  };
+  return evidence.photoRoles
+      .where((photo) => photo.roles.any(labelRoles.contains))
+      .map((photo) => photo.visibleText?.trim())
+      .whereType<String>()
+      .where((value) => value.isNotEmpty)
+      .toSet()
+      .join(' | ');
 }
 
 String? _usableValue(FieldObservation<String> observation) {
@@ -107,16 +142,19 @@ List<String> _reviewReasons({
   required GatewayRecognitionEvidence evidence,
   required PhotoQualityReport photoQuality,
 }) {
-  final reasons = <String>['번개장터 세부 카테고리를 직접 선택해 주세요.'];
+  final reasons = <String>[];
+  if (_confirmedCategoryId(evidence.categoryId) == null) {
+    reasons.add('AUTO_DEFERRED: 확정 목록에서 세부 카테고리를 결정하지 못했습니다.');
+  }
   if (!_isObservedAt(evidence.brand, 0.85)) {
-    reasons.add('브랜드를 사진 근거와 함께 확인해 주세요.');
+    reasons.add('AUTO_DEFERRED: 브랜드 사진 근거가 부족합니다.');
   }
   if (!_isObservedAt(evidence.labelSize, 0.85) ||
       !_hasText(_usableValue(evidence.recommendedSize))) {
-    reasons.add('표기 사이즈와 등록 사이즈를 확인해 주세요.');
+    reasons.add('AUTO_DEFERRED: 표기 사이즈와 등록 사이즈 근거가 부족합니다.');
   }
   if (evidence.highRisk) {
-    reasons.add('고위험 브랜드 또는 정품 우려가 있어 수동 검수가 필요합니다.');
+    reasons.add('AUTO_DEFERRED: 고위험 브랜드 또는 정품 우려가 있습니다.');
   }
   final qualityIssues = photoQuality.results
       .where((result) => !result.isUsableForRecognition)
@@ -126,10 +164,24 @@ List<String> _reviewReasons({
       )
       .toList(growable: false);
   if (qualityIssues.isNotEmpty) {
-    reasons.add('사진 품질 확인: ${qualityIssues.join(' / ')}');
+    reasons.add('AUTO_DEFERRED: 사진 품질 확인 ${qualityIssues.join(' / ')}');
   }
-  reasons.add('검증된 시세 검색 또는 수동 가격 승인이 필요합니다.');
+  reasons.add('시세 검색 결과가 아직 없어 자동 가격을 결정하지 못했습니다.');
   return List<String>.unmodifiable(reasons.toSet());
+}
+
+String? _confirmedCategoryId(FieldObservation<String> observation) {
+  if (!const <ObservationStatus>{
+        ObservationStatus.observed,
+        ObservationStatus.inferred,
+      }.contains(observation.status) ||
+      observation.confidence < 0.90) {
+    return null;
+  }
+  final value = observation.value?.trim();
+  return value != null && BunjangCategoryMetadataCatalog.byId.containsKey(value)
+      ? value
+      : null;
 }
 
 bool _isObservedAt(FieldObservation<String> observation, double confidence) =>

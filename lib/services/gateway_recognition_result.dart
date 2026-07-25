@@ -3,19 +3,37 @@ import '../models/recognition/recognition_contracts.dart';
 final class GatewayPhotoRole {
   GatewayPhotoRole({
     required String photoId,
-    required this.role,
+    PhotoRole? role,
+    Iterable<PhotoRole>? roles,
     required this.confidence,
-  }) : photoId = _nonEmptyString(photoId, 'photo_id') {
+    Iterable<PhotoQualityIssue> qualityIssues = const [],
+    this.visibleText,
+  }) : photoId = _nonEmptyString(photoId, 'photo_id'),
+       roles = List<PhotoRole>.unmodifiable(
+         (roles ?? <PhotoRole>[role ?? PhotoRole.unknown]).toSet(),
+       ),
+       qualityIssues = List<PhotoQualityIssue>.unmodifiable(
+         qualityIssues.toSet(),
+       ) {
     if (!confidence.isFinite || confidence < 0 || confidence > 1) {
       throw const FormatException(
         'photo role confidence must be between 0 and 1.',
       );
     }
+    if (this.roles.isEmpty || this.roles.length > 4) {
+      throw const FormatException('a photo must have 1 to 4 roles.');
+    }
   }
 
   final String photoId;
-  final PhotoRole role;
+  final List<PhotoRole> roles;
   final double confidence;
+  final List<PhotoQualityIssue> qualityIssues;
+  final String? visibleText;
+
+  PhotoRole get role => roles.first;
+
+  String get storageValue => roles.map((value) => value.name).join(',');
 }
 
 final class GatewayRecognitionEvidence {
@@ -35,10 +53,12 @@ final class GatewayRecognitionEvidence {
     required this.madeIn,
     required this.estimatedYear,
     required this.categoryLabel,
+    FieldObservation<String>? categoryId,
     required this.highRiskBrand,
     required this.authenticityConcern,
     required Iterable<GatewayPhotoRole> photoRoles,
-  }) : photoRoles = List<GatewayPhotoRole>.unmodifiable(photoRoles) {
+  }) : categoryId = categoryId ?? FieldObservation<String>.unknown(),
+       photoRoles = List<GatewayPhotoRole>.unmodifiable(photoRoles) {
     if (schemaVersion != 1) {
       throw FormatException(
         'Unsupported recognition evidence schema: $schemaVersion',
@@ -62,6 +82,7 @@ final class GatewayRecognitionEvidence {
   final FieldObservation<String> madeIn;
   final FieldObservation<String> estimatedYear;
   final FieldObservation<String> categoryLabel;
+  final FieldObservation<String> categoryId;
   final FieldObservation<bool> highRiskBrand;
   final FieldObservation<bool> authenticityConcern;
   final List<GatewayPhotoRole> photoRoles;
@@ -100,14 +121,24 @@ final class GatewayRecognitionEvidence {
       madeIn: text('made_in'),
       estimatedYear: text('estimated_year'),
       categoryLabel: text('category_label'),
+      categoryId: fields['category_id'] == null ? null : text('category_id'),
       highRiskBrand: flag('high_risk_brand'),
       authenticityConcern: flag('authenticity_concern'),
       photoRoles: _requiredList(json, 'photo_roles').map((value) {
         final role = _requiredMapValue(value, 'photo_roles');
+        final multiRoles = role['roles'];
         return GatewayPhotoRole(
           photoId: _requiredString(role, 'photo_id'),
-          role: _photoRole(_requiredString(role, 'role')),
+          roles: multiRoles is List
+              ? multiRoles.map((value) => _photoRole(value.toString()))
+              : <PhotoRole>[_photoRole(_requiredString(role, 'role'))],
           confidence: _requiredDouble(role, 'confidence'),
+          qualityIssues: role['quality_issues'] is List
+              ? (role['quality_issues']! as List).map(
+                  (value) => _photoQualityIssue(value.toString()),
+                )
+              : const <PhotoQualityIssue>[],
+          visibleText: _optionalString(role['visible_text']),
         );
       }),
     );
@@ -139,6 +170,7 @@ final class GatewayRecognitionEvidence {
       madeIn,
       estimatedYear,
       categoryLabel,
+      categoryId,
       highRiskBrand,
       authenticityConcern,
     ]) {
@@ -316,6 +348,13 @@ PhotoRole _photoRole(String value) {
     if (role.name == value) return role;
   }
   throw FormatException('Unsupported photo role: $value');
+}
+
+PhotoQualityIssue _photoQualityIssue(String value) {
+  for (final issue in PhotoQualityIssue.values) {
+    if (issue.name == value) return issue;
+  }
+  throw FormatException('Unsupported photo quality issue: $value');
 }
 
 Map<String, Object?> _requiredMap(Map<String, Object?> json, String key) {

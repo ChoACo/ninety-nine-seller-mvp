@@ -2,24 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../catalog/bunjang_category_metadata.dart';
 import 'seller_ai_gateway.dart';
 import 'openai_credential_store.dart';
 
 const directRecognitionModel = String.fromEnvironment(
   'NINETY_NINE_RECOGNITION_MODEL',
-  defaultValue: 'gpt-5.6-sol',
+  defaultValue: 'gpt-5.6-terra',
 );
 const directMarketModel = String.fromEnvironment(
   'NINETY_NINE_MARKET_MODEL',
-  defaultValue: 'gpt-5.6-sol',
+  defaultValue: 'gpt-5.6-terra',
 );
 const directRecognitionReviewModel = String.fromEnvironment(
   'NINETY_NINE_RECOGNITION_REVIEW_MODEL',
+  defaultValue: 'gpt-5.6-sol',
 );
 
-const _recognitionPromptVersion = 'recognition-evidence-2026-07-22-v1';
+const _recognitionPromptVersion = 'recognition-evidence-2026-07-25-v2';
 const _recognitionReviewPromptVersion =
-    'recognition-evidence-review-2026-07-22-v1';
+    'recognition-evidence-review-2026-07-25-v2';
 const _marketPromptVersion = 'market-observation-2026-07-22-v1';
 const _directConfigVersion = 'direct-openai-v1';
 const _openAiResponsesUri = 'https://api.openai.com/v1/responses';
@@ -35,6 +37,7 @@ final class DirectOpenAiClient
     this.marketModel = directMarketModel,
     String? recognitionReviewModel,
     this.requestTimeout = const Duration(seconds: 135),
+    this.maximumAutomaticRetries = 2,
     bool allowInsecureLoopbackForTesting = false,
   }) : _apiKey = _requireApiKey(apiKey),
        recognitionReviewModel =
@@ -50,6 +53,14 @@ final class DirectOpenAiClient
         marketModel.trim().isEmpty ||
         this.recognitionReviewModel.isEmpty) {
       throw ArgumentError('인식, 재확인, 시세 모델을 모두 설정해야 합니다.');
+    }
+    if (maximumAutomaticRetries < 0 || maximumAutomaticRetries > 4) {
+      throw RangeError.range(
+        maximumAutomaticRetries,
+        0,
+        4,
+        'maximumAutomaticRetries',
+      );
     }
   }
 
@@ -78,9 +89,48 @@ final class DirectOpenAiClient
   final String marketModel;
   final String recognitionReviewModel;
   final Duration requestTimeout;
+  final int maximumAutomaticRetries;
   final Map<String, _DirectAnalysisSession> _sessions = {};
+  final Map<String, _CachedMarketResult> _marketCache = {};
   var _nextSession = 0;
   var _nextJob = 0;
+
+  /// Verifies the credential against OpenAI without sending photos or creating
+  /// a billable generation.
+  Future<void> verifyConnection() async {
+    final client = HttpClient();
+    try {
+      final uri = _responsesUri.replace(path: '/v1/models', query: null);
+      final request = await client.getUrl(uri);
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_apiKey')
+        ..set(HttpHeaders.acceptHeader, 'application/json');
+      final response = await request.close().timeout(
+        const Duration(seconds: 30),
+      );
+      await response.drain<void>();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw SellerAiGatewayException(
+          statusCode: response.statusCode,
+          code: 'openai_connection_check_failed',
+          messageKo: response.statusCode == 401 || response.statusCode == 403
+              ? 'OpenAI API 키가 거부되었습니다.'
+              : 'OpenAI 연결 상태를 확인하지 못했습니다.',
+          retryable: response.statusCode == 429 || response.statusCode >= 500,
+        );
+      }
+    } on TimeoutException catch (error) {
+      throw SellerAiGatewayException(
+        statusCode: 504,
+        code: 'openai_connection_check_timeout',
+        messageKo: 'OpenAI 연결 확인 시간이 초과되었습니다.',
+        retryable: true,
+        cause: error,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   @override
   Future<Map<String, Object?>> createAnalysisSession({
@@ -148,6 +198,7 @@ final class DirectOpenAiClient
         prompt: _recognitionPrompt,
         images: images,
         photoIds: photoIds,
+        imageDetail: 'low',
       );
       final evidence = _structuredOutput(raw);
       _validateRecognitionEnvelope(evidence, images.length);
@@ -167,6 +218,8 @@ final class DirectOpenAiClient
             ),
             images: images,
             photoIds: photoIds,
+            imageDetail: 'high',
+            allowAutomaticRetry: false,
           );
           final reviewedEvidence = _structuredOutput(reviewRaw);
           _validateRecognitionEnvelope(reviewedEvidence, images.length);
@@ -216,6 +269,17 @@ final class DirectOpenAiClient
     required Map<String, Object?> facts,
     bool confirmRetry = false,
   }) async {
+    final cacheKey = _canonicalJson(facts);
+    final cached = _marketCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().toUtc().difference(cached.storedAt) <
+            const Duration(hours: 12)) {
+      return <String, Object?>{
+        'jobId': _localJobId('market-cache'),
+        'cached': true,
+        'result': Map<String, Object?>.from(cached.result),
+      };
+    }
     final raw = await _postResponses(<String, Object?>{
       'model': marketModel.trim(),
       'store': false,
@@ -247,16 +311,22 @@ final class DirectOpenAiClient
     final parsed = _structuredOutput(raw);
     final verifiedSources = _verifiedMarketSources(raw);
     final filtered = _filterMarketObservations(parsed, verifiedSources);
+    final result = <String, Object?>{
+      'kind': 'marketQuotes',
+      'model': marketModel.trim(),
+      'promptVersion': _marketPromptVersion,
+      'serverConfigVersion': _directConfigVersion,
+      ...filtered,
+      'usage': _usage(raw),
+    };
+    _marketCache[cacheKey] = _CachedMarketResult(
+      storedAt: DateTime.now().toUtc(),
+      result: Map<String, Object?>.unmodifiable(result),
+    );
     return <String, Object?>{
       'jobId': _localJobId('market'),
-      'result': <String, Object?>{
-        'kind': 'marketQuotes',
-        'model': marketModel.trim(),
-        'promptVersion': _marketPromptVersion,
-        'serverConfigVersion': _directConfigVersion,
-        ...filtered,
-        'usage': _usage(raw),
-      },
+      'cached': false,
+      'result': result,
     };
   }
 
@@ -280,6 +350,8 @@ final class DirectOpenAiClient
     required String prompt,
     required List<Map<String, Object?>> images,
     required List<String> photoIds,
+    required String imageDetail,
+    bool allowAutomaticRetry = true,
   }) {
     return _postResponses(<String, Object?>{
       'model': model,
@@ -297,7 +369,7 @@ final class DirectOpenAiClient
               <String, Object?>{
                 'type': 'input_image',
                 'image_url': image['dataUrl'],
-                'detail': 'high',
+                'detail': imageDetail,
               },
             ],
           ],
@@ -311,64 +383,99 @@ final class DirectOpenAiClient
           'schema': _recognitionSchema(photoIds),
         },
       },
-    });
+    }, maximumRetries: allowAutomaticRetry ? null : 0);
   }
 
-  Future<Map<String, Object?>> _postResponses(Map<String, Object?> body) async {
-    final client = HttpClient();
-    try {
-      final request = await client.openUrl('POST', _responsesUri);
-      final payload = utf8.encode(jsonEncode(body));
-      request.headers
-        ..set(HttpHeaders.authorizationHeader, 'Bearer $_apiKey')
-        ..set(HttpHeaders.acceptHeader, 'application/json')
-        ..contentType = ContentType.json
-        ..contentLength = payload.length;
-      request.add(payload);
-      final response = await request.close().timeout(requestTimeout);
-      final decoded = await _decodeResponse(response);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw _openAiError(response.statusCode, decoded);
+  Future<Map<String, Object?>> _postResponses(
+    Map<String, Object?> body, {
+    int? maximumRetries,
+  }) async {
+    final started = Stopwatch()..start();
+    var attempt = 0;
+    while (true) {
+      attempt++;
+      final client = HttpClient();
+      try {
+        final request = await client.openUrl('POST', _responsesUri);
+        final payload = utf8.encode(jsonEncode(body));
+        request.headers
+          ..set(HttpHeaders.authorizationHeader, 'Bearer $_apiKey')
+          ..set(HttpHeaders.acceptHeader, 'application/json')
+          ..contentType = ContentType.json
+          ..contentLength = payload.length;
+        request.add(payload);
+        final response = await request.close().timeout(requestTimeout);
+        final decoded = await _decodeResponse(response);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw _openAiError(response.statusCode, decoded);
+        }
+        decoded['_client_meta'] = <String, Object?>{
+          'attempts': attempt,
+          'latency_ms': started.elapsedMilliseconds,
+        };
+        return decoded;
+      } on SellerAiGatewayException catch (error) {
+        if (!error.retryable ||
+            error.unknownOutcome ||
+            attempt > (maximumRetries ?? maximumAutomaticRetries)) {
+          rethrow;
+        }
+        await Future<void>.delayed(_retryDelay(attempt));
+      } on TimeoutException catch (error) {
+        throw SellerAiGatewayException(
+          statusCode: 504,
+          code: 'openai_timeout',
+          messageKo: 'OpenAI 응답 완료 여부가 불확실합니다. 작업 상태를 확인한 뒤 계속해 주세요.',
+          retryable: false,
+          unknownOutcome: true,
+          cause: error,
+        );
+      } on SocketException catch (error) {
+        if (attempt <= (maximumRetries ?? maximumAutomaticRetries)) {
+          await Future<void>.delayed(_retryDelay(attempt));
+          continue;
+        }
+        throw SellerAiGatewayException(
+          statusCode: 503,
+          code: 'openai_connection_waiting',
+          messageKo: 'OpenAI 연결을 기다리고 있습니다. 작업은 이 PC에 보존됩니다.',
+          retryable: true,
+          cause: error,
+        );
+      } on HttpException catch (error) {
+        if (attempt <= (maximumRetries ?? maximumAutomaticRetries)) {
+          await Future<void>.delayed(_retryDelay(attempt));
+          continue;
+        }
+        throw SellerAiGatewayException(
+          statusCode: 503,
+          code: 'openai_connection_waiting',
+          messageKo: 'OpenAI 연결을 확인할 수 없습니다. 작업은 이 PC에 보존됩니다.',
+          retryable: true,
+          cause: error,
+        );
+      } finally {
+        client.close(force: true);
       }
-      return decoded;
-    } on SellerAiGatewayException {
-      rethrow;
-    } on TimeoutException catch (error) {
-      throw SellerAiGatewayException(
-        statusCode: 504,
-        code: 'openai_timeout',
-        messageKo: 'OpenAI 응답 완료 여부가 불확실합니다. 작업 상태를 확인한 뒤 계속해 주세요.',
-        retryable: false,
-        unknownOutcome: true,
-        cause: error,
-      );
-    } on SocketException catch (error) {
-      throw SellerAiGatewayException(
-        statusCode: 503,
-        code: 'openai_connection_waiting',
-        messageKo: 'OpenAI 연결을 기다리고 있습니다. 작업은 이 PC에 보존됩니다.',
-        retryable: true,
-        cause: error,
-      );
-    } on HttpException catch (error) {
-      throw SellerAiGatewayException(
-        statusCode: 503,
-        code: 'openai_connection_waiting',
-        messageKo: 'OpenAI 연결을 확인할 수 없습니다. 작업은 이 PC에 보존됩니다.',
-        retryable: true,
-        cause: error,
-      );
-    } finally {
-      client.close(force: true);
     }
   }
 }
+
+Duration _retryDelay(int attempt) =>
+    Duration(milliseconds: 250 * (1 << (attempt - 1)));
 
 final class _DirectAnalysisSession {
   _DirectAnalysisSession({required this.photoCount});
 
   final int photoCount;
   final Map<int, File> files = <int, File>{};
+}
+
+final class _CachedMarketResult {
+  const _CachedMarketResult({required this.storedAt, required this.result});
+
+  final DateTime storedAt;
+  final Map<String, Object?> result;
 }
 
 String _requireApiKey(String value) {
@@ -540,6 +647,8 @@ SellerAiGatewayException _invalidModelOutput() =>
 Map<String, Object?> _usage(Map<String, Object?> payload) {
   final raw = payload['usage'];
   if (raw is! Map) return const <String, Object?>{};
+  final inputDetails = raw['input_tokens_details'];
+  final clientMeta = payload['_client_meta'];
   return <String, Object?>{
     for (final key in const <String>[
       'input_tokens',
@@ -547,6 +656,12 @@ Map<String, Object?> _usage(Map<String, Object?> payload) {
       'total_tokens',
     ])
       if (raw[key] is num) key: raw[key],
+    if (inputDetails is Map && inputDetails['cached_tokens'] is num)
+      'cached_tokens': inputDetails['cached_tokens'],
+    if (clientMeta is Map && clientMeta['attempts'] is num)
+      'attempts': clientMeta['attempts'],
+    if (clientMeta is Map && clientMeta['latency_ms'] is num)
+      'latency_ms': clientMeta['latency_ms'],
   };
 }
 
@@ -592,6 +707,12 @@ String _marketPrompt(String factsJson) => '''
 exact는 브랜드와 품번 또는 충분히 고유한 모델이 일치할 때만 사용하세요.
 판매완료 여부가 불확실하면 listing_status=unknown으로 유지하세요.
 관측 시각은 UTC ISO-8601 문자열로 기록하세요.
+검색은 다음 순서로 넓히고 충분한 검증 매물이 모이면 즉시 중단하세요:
+1) 브랜드+품번 정확 일치, 2) 브랜드+상품종류+핵심 특징,
+3) 브랜드+상품종류, 4) 상품종류+대상+소재,
+5) 확정 카테고리 유사 상품, 6) 상품종류 일반.
+각 관측에 search_stage와 전체/브랜드/카테고리/모델 일치 점수(0~1)를 남기세요.
+묶음, 배송비만 표시, 가격 협의, 상태 차이와 제외 사유를 사실대로 남기세요.
 
 검색할 상품 사실(JSON):
 $factsJson''';
@@ -621,6 +742,16 @@ List<String> _ambiguousCoreFields(Map<String, Object?> evidence) {
         confidence is! num ||
         confidence < 0.85) {
       result.add(name);
+    }
+  }
+  if (fields.containsKey('category_id')) {
+    final observation = fields['category_id'];
+    if (observation is! Map ||
+        observation['status'] == 'unknown' ||
+        observation['status'] == 'conflict' ||
+        observation['confidence'] is! num ||
+        (observation['confidence'] as num) < 0.90) {
+      result.add('category_id');
     }
   }
   return List<String>.unmodifiable(result);
@@ -655,7 +786,7 @@ String _recognitionReviewPrompt({
     '''
 당신은 중고 의류 사진 판독 결과를 독립적으로 재확인하는 검수자입니다.
 아래의 초기 판독을 신뢰하지 말고 같은 사진만 근거로 지정한 핵심 필드를 다시 판독하세요.
-가격, 마켓 카테고리 ID, 판매 문구를 결정하지 마세요.
+가격과 판매 문구를 결정하지 마세요. category_id는 확정 목록 안에서만 재확인하세요.
 
 재확인 대상 필드: ${jsonEncode(fields)}
 
@@ -673,9 +804,9 @@ String _recognitionReviewPrompt({
 초기 판독(JSON):
 ${jsonEncode(initialEvidence)}''';
 
-const _recognitionPrompt = '''
+String get _recognitionPrompt => '''
 당신은 중고 의류 사진에서 보이는 사실만 구조화하는 판독기입니다.
-가격, 마켓 카테고리 ID, 판매 문구를 결정하지 마세요.
+가격과 판매 문구를 결정하지 마세요.
 
 절대 규칙:
 1. 사진에서 읽히거나 시각적으로 뒷받침되지 않은 브랜드, 품번, 사이즈를 만들지 마세요.
@@ -686,8 +817,13 @@ const _recognitionPrompt = '''
 6. 브랜드 근거가 없으면 "무브랜드", "노브랜드", "없음"을 만들지 말고 unknown으로 반환하세요.
 7. Free/F/프리 표기가 실제로 읽히지 않으면 label_size 또는 recommended_size를 Free로 만들지 마세요.
 8. authenticity_concern 또는 high_risk_brand가 조금이라도 의심되면 근거 사진을 남기고 true 후보로 표시하세요.
-9. category_label은 보이는 형태에 근거한 의류 종류 설명일 뿐이며 존재하지 않는 마켓 카테고리 ID를 만들지 않습니다.
-10. 사진 ID는 각 이미지 바로 앞에 제공된 PHOTO_ID를 정확히 사용하세요.''';
+9. category_id는 아래 확정 목록에서만 선택합니다. 충분한 근거가 없거나 성별/종류가 충돌하면 unknown으로 둡니다.
+10. 사진 ID는 각 이미지 바로 앞에 제공된 PHOTO_ID를 정확히 사용하세요.
+11. 각 사진은 내용에 따라 1~4개의 역할을 roles에 기록하세요. 한 사진이 브랜드와 사이즈 라벨을 함께 보여주면 둘 다 보존합니다.
+12. 사진별 과다노출, 크롭, 회전, 흐림 등은 quality_issues에 기록하고 읽힌 글자는 visible_text에 원문 그대로 기록하세요.
+
+확정 번개장터 카테고리(ID|전체 경로):
+${BunjangCategoryMetadataCatalog.byId.values.map((value) => '${value.categoryId}|${value.displayPath}').join('\n')}''';
 
 Map<String, Object?> _recognitionSchema(List<String> photoIds) {
   final textFields = <String>[
@@ -705,10 +841,17 @@ Map<String, Object?> _recognitionSchema(List<String> photoIds) {
     'made_in',
     'estimated_year',
     'category_label',
+    'category_id',
   ];
   final fields = <String, Object?>{
     for (final field in textFields)
-      field: _observationSchema(<Object?>['string', 'null'], photoIds),
+      field: field == 'category_id'
+          ? _observationSchema(
+              <Object?>['string', 'null'],
+              photoIds,
+              stringEnum: BunjangCategoryMetadataCatalog.byId.keys.toList(),
+            )
+          : _observationSchema(<Object?>['string', 'null'], photoIds),
     'high_risk_brand': _observationSchema(<Object?>[
       'boolean',
       'null',
@@ -741,27 +884,56 @@ Map<String, Object?> _recognitionSchema(List<String> photoIds) {
         'items': <String, Object?>{
           'type': 'object',
           'additionalProperties': false,
-          'required': const <String>['photo_id', 'role', 'confidence'],
+          'required': const <String>[
+            'photo_id',
+            'roles',
+            'confidence',
+            'quality_issues',
+            'visible_text',
+          ],
           'properties': <String, Object?>{
             'photo_id': <String, Object?>{'type': 'string', 'enum': photoIds},
-            'role': const <String, Object?>{
-              'type': 'string',
-              'enum': <String>[
-                'front',
-                'back',
-                'brandLabel',
-                'careLabel',
-                'sizeLabel',
-                'modelNumber',
-                'defect',
-                'detail',
-                'unknown',
-              ],
+            'roles': const <String, Object?>{
+              'type': 'array',
+              'minItems': 1,
+              'maxItems': 4,
+              'items': <String, Object?>{
+                'type': 'string',
+                'enum': <String>[
+                  'front',
+                  'back',
+                  'brandLabel',
+                  'careLabel',
+                  'sizeLabel',
+                  'modelNumber',
+                  'defect',
+                  'detail',
+                  'unknown',
+                ],
+              },
             },
             'confidence': const <String, Object?>{
               'type': 'number',
               'minimum': 0,
               'maximum': 1,
+            },
+            'quality_issues': const <String, Object?>{
+              'type': 'array',
+              'items': <String, Object?>{
+                'type': 'string',
+                'enum': <String>[
+                  'blurred',
+                  'tooDark',
+                  'tooBright',
+                  'glare',
+                  'lowResolution',
+                  'cropped',
+                  'rotated',
+                ],
+              },
+            },
+            'visible_text': const <String, Object?>{
+              'type': <String>['string', 'null'],
             },
           },
         },
@@ -772,8 +944,9 @@ Map<String, Object?> _recognitionSchema(List<String> photoIds) {
 
 Map<String, Object?> _observationSchema(
   List<Object?> types,
-  List<String> photoIds,
-) => <String, Object?>{
+  List<String> photoIds, {
+  List<String>? stringEnum,
+}) => <String, Object?>{
   'type': 'object',
   'additionalProperties': false,
   'required': const <String>[
@@ -785,7 +958,10 @@ Map<String, Object?> _observationSchema(
     'candidates',
   ],
   'properties': <String, Object?>{
-    'value': <String, Object?>{'type': types},
+    'value': <String, Object?>{
+      'type': types,
+      if (stringEnum != null) 'enum': <Object?>[...stringEnum, null],
+    },
     'confidence': const <String, Object?>{
       'type': 'number',
       'minimum': 0,
@@ -850,6 +1026,16 @@ final Map<String, Object?> _marketSchema = <String, Object?>{
           'model_number',
           'item_type',
           'match_tier',
+          'condition_match',
+          'is_bundle',
+          'is_shipping_only',
+          'is_price_negotiable',
+          'search_stage',
+          'overall_match_score',
+          'brand_match_score',
+          'category_match_score',
+          'model_match_score',
+          'exclusion_reason',
           'reason',
         ],
         'properties': <String, Object?>{
@@ -887,6 +1073,32 @@ final Map<String, Object?> _marketSchema = <String, Object?>{
           'match_tier': const <String, Object?>{
             'type': 'string',
             'enum': <String>['exact', 'similar', 'category'],
+          },
+          'condition_match': const <String, Object?>{
+            'type': 'string',
+            'enum': <String>['same', 'nearby', 'unknown'],
+          },
+          'is_bundle': const <String, Object?>{'type': 'boolean'},
+          'is_shipping_only': const <String, Object?>{'type': 'boolean'},
+          'is_price_negotiable': const <String, Object?>{'type': 'boolean'},
+          'search_stage': const <String, Object?>{
+            'type': 'integer',
+            'minimum': 1,
+            'maximum': 6,
+          },
+          for (final score in const <String>[
+            'overall_match_score',
+            'brand_match_score',
+            'category_match_score',
+            'model_match_score',
+          ])
+            score: const <String, Object?>{
+              'type': <Object?>['number', 'null'],
+              'minimum': 0,
+              'maximum': 1,
+            },
+          'exclusion_reason': const <String, Object?>{
+            'type': <Object?>['string', 'null'],
           },
           'reason': const <String, Object?>{'type': 'string'},
         },

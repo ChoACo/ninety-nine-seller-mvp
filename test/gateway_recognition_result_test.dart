@@ -14,6 +14,14 @@ void main() {
     expect(result.evidence.brand.status, ObservationStatus.observed);
     expect(result.evidence.brand.evidencePhotoIds, ['photo-0']);
     expect(result.evidence.photoRoles.single.role, PhotoRole.brandLabel);
+    expect(result.evidence.photoRoles.single.roles, <PhotoRole>[
+      PhotoRole.brandLabel,
+      PhotoRole.sizeLabel,
+    ]);
+    expect(result.evidence.photoRoles.single.qualityIssues, <PhotoQualityIssue>[
+      PhotoQualityIssue.cropped,
+    ]);
+    expect(result.evidence.photoRoles.single.visibleText, 'NIKE M');
     expect(result.evidence.highRisk, isFalse);
     expect(result.review.performed, isTrue);
     expect(result.review.model, 'gpt-test-review-pinned');
@@ -85,8 +93,10 @@ Map<String, Object?> _recognitionResponse() {
         'photo_roles': <Object?>[
           <String, Object?>{
             'photo_id': 'photo-0',
-            'role': 'brandLabel',
+            'roles': <String>['brandLabel', 'sizeLabel'],
             'confidence': 0.95,
+            'quality_issues': <String>['cropped'],
+            'visible_text': 'NIKE M',
           },
         ],
       },

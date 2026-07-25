@@ -58,6 +58,7 @@ final class PhotoQualityThresholds {
     this.minimumShortEdge = 640,
     this.minimumSharpness = 0.25,
     this.minimumLuminance = 0.15,
+    this.maximumLuminance = 0.92,
     this.maximumGlareFraction = 0.18,
   }) {
     if (minimumShortEdge < 1) {
@@ -65,12 +66,17 @@ final class PhotoQualityThresholds {
     }
     _validateUnitMetric(minimumSharpness, 'minimumSharpness');
     _validateUnitMetric(minimumLuminance, 'minimumLuminance');
+    _validateUnitMetric(maximumLuminance, 'maximumLuminance');
+    if (maximumLuminance <= minimumLuminance) {
+      throw ArgumentError('maximumLuminance must exceed minimumLuminance.');
+    }
     _validateUnitMetric(maximumGlareFraction, 'maximumGlareFraction');
   }
 
   final int minimumShortEdge;
   final double minimumSharpness;
   final double minimumLuminance;
+  final double maximumLuminance;
   final double maximumGlareFraction;
 }
 
@@ -194,6 +200,15 @@ final class PhotoQualityGate {
               issue: PhotoQualityIssue.tooDark,
               measuredValue: sample.meanLuminance,
               threshold: thresholds.minimumLuminance,
+            ),
+          );
+        }
+        if (sample.meanLuminance > thresholds.maximumLuminance) {
+          findings.add(
+            PhotoQualityFinding(
+              issue: PhotoQualityIssue.tooBright,
+              measuredValue: sample.meanLuminance,
+              threshold: thresholds.maximumLuminance,
             ),
           );
         }

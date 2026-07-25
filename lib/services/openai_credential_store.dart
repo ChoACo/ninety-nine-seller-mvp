@@ -20,13 +20,69 @@ abstract interface class OpenAiCredentialReader {
 abstract interface class OpenAiCredentialWriter {
   Future<bool> isConfigured();
 
+  Future<OpenAiCredentialMetadata> metadata();
+
   Future<void> write(String apiKey);
+
+  Future<void> recordConnectionResult({
+    required bool succeeded,
+    required String message,
+  });
 
   Future<void> delete();
 }
 
 abstract interface class OpenAiCredentialStore
     implements OpenAiCredentialReader, OpenAiCredentialWriter {}
+
+final class OpenAiCredentialMetadata {
+  const OpenAiCredentialMetadata({
+    required this.configured,
+    this.lastFour,
+    this.changedAt,
+    this.connectionSucceeded,
+    this.connectionMessage,
+    this.connectionCheckedAt,
+  });
+
+  final bool configured;
+  final String? lastFour;
+  final DateTime? changedAt;
+  final bool? connectionSucceeded;
+  final String? connectionMessage;
+  final DateTime? connectionCheckedAt;
+
+  String get maskedLabel =>
+      configured && lastFour != null ? '•••• $lastFour' : '표시할 수 없음';
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'lastFour': lastFour,
+    'changedAt': changedAt?.toUtc().toIso8601String(),
+    'connectionSucceeded': connectionSucceeded,
+    'connectionMessage': connectionMessage,
+    'connectionCheckedAt': connectionCheckedAt?.toUtc().toIso8601String(),
+  };
+
+  factory OpenAiCredentialMetadata.fromJson(
+    Map<String, Object?> json, {
+    required bool configured,
+  }) {
+    DateTime? date(String key) =>
+        DateTime.tryParse(json[key]?.toString() ?? '')?.toLocal();
+    return OpenAiCredentialMetadata(
+      configured: configured,
+      lastFour: _safeLastFour(json['lastFour']?.toString()),
+      changedAt: date('changedAt'),
+      connectionSucceeded: json['connectionSucceeded'] is bool
+          ? json['connectionSucceeded']! as bool
+          : null,
+      connectionMessage: _safeMetadataMessage(
+        json['connectionMessage']?.toString(),
+      ),
+      connectionCheckedAt: date('connectionCheckedAt'),
+    );
+  }
+}
 
 /// Stores the OpenAI API key for the current Windows account.
 ///
@@ -38,6 +94,8 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     : credentialPath = credentialPath ?? defaultCredentialPath();
 
   final String credentialPath;
+
+  String get metadataPath => '$credentialPath.metadata.json';
 
   static String defaultCredentialPath() {
     final localAppData = Platform.environment['LOCALAPPDATA']?.trim();
@@ -57,6 +115,27 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     if (!Platform.isWindows) return false;
     final file = File(credentialPath);
     return await file.exists() && await file.length() > 0;
+  }
+
+  @override
+  Future<OpenAiCredentialMetadata> metadata() async {
+    final configured = await isConfigured();
+    final file = File(metadataPath);
+    if (!await file.exists()) {
+      return OpenAiCredentialMetadata(configured: configured);
+    }
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) {
+        return OpenAiCredentialMetadata(configured: configured);
+      }
+      return OpenAiCredentialMetadata.fromJson(
+        Map<String, Object?>.from(decoded),
+        configured: configured,
+      );
+    } on Object {
+      return OpenAiCredentialMetadata(configured: configured);
+    }
   }
 
   @override
@@ -84,6 +163,51 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
       await temporary.writeAsString(protectedText, encoding: utf8, flush: true);
       if (await file.exists()) await file.delete();
       await temporary.rename(file.path);
+      await _writeMetadata(
+        OpenAiCredentialMetadata(
+          configured: true,
+          lastFour: normalized.substring(normalized.length - 4),
+          changedAt: DateTime.now(),
+        ),
+      );
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+  }
+
+  @override
+  Future<void> recordConnectionResult({
+    required bool succeeded,
+    required String message,
+  }) async {
+    _requireWindows();
+    final current = await metadata();
+    await _writeMetadata(
+      OpenAiCredentialMetadata(
+        configured: current.configured,
+        lastFour: current.lastFour,
+        changedAt: current.changedAt,
+        connectionSucceeded: succeeded,
+        connectionMessage: _safeMetadataMessage(message),
+        connectionCheckedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  Future<void> _writeMetadata(OpenAiCredentialMetadata value) async {
+    final file = File(metadataPath);
+    await file.parent.create(recursive: true);
+    final temporary = File(
+      '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      await temporary.writeAsString(
+        jsonEncode(value.toJson()),
+        encoding: utf8,
+        flush: true,
+      );
+      if (await file.exists()) await file.delete();
+      await temporary.rename(file.path);
     } finally {
       if (await temporary.exists()) await temporary.delete();
     }
@@ -94,6 +218,8 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     _requireWindows();
     final file = File(credentialPath);
     if (await file.exists()) await file.delete();
+    final metadataFile = File(metadataPath);
+    if (await metadataFile.exists()) await metadataFile.delete();
   }
 
   void _requireWindows() {
@@ -101,6 +227,17 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
       throw const OpenAiCredentialException('OpenAI 키 보관은 Windows에서만 지원합니다.');
     }
   }
+}
+
+String? _safeLastFour(String? value) {
+  final normalized = value?.trim() ?? '';
+  return RegExp(r'^[A-Za-z0-9_-]{4}$').hasMatch(normalized) ? normalized : null;
+}
+
+String? _safeMetadataMessage(String? value) {
+  final normalized = value?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+  if (normalized.isEmpty) return null;
+  return normalized.length <= 160 ? normalized : normalized.substring(0, 160);
 }
 
 String validateOpenAiApiKey(String value) {

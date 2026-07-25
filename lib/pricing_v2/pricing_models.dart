@@ -58,6 +58,12 @@ class MarketObservation {
     this.modelNumber,
     this.itemType,
     this.sourceReason = '',
+    this.searchStage = 1,
+    this.overallMatchScore,
+    this.brandMatchScore,
+    this.categoryMatchScore,
+    this.modelMatchScore,
+    this.exclusionReason,
   });
 
   final String observationId;
@@ -81,6 +87,12 @@ class MarketObservation {
   final String? modelNumber;
   final String? itemType;
   final String sourceReason;
+  final int searchStage;
+  final double? overallMatchScore;
+  final double? brandMatchScore;
+  final double? categoryMatchScore;
+  final double? modelMatchScore;
+  final String? exclusionReason;
 
   int get deliveredPriceKrw => priceKrw + (shippingFeeKrw ?? 0);
 }

@@ -73,6 +73,25 @@ void main() {
     );
   });
 
+  test('reports excessive average brightness independently', () {
+    final report = PhotoQualityGate().evaluate(<PhotoQualitySample>[
+      PhotoQualitySample.decoded(
+        photoId: 'bright',
+        role: PhotoRole.detail,
+        contentFingerprint: 'bright-hash',
+        width: 1000,
+        height: 1000,
+        sharpness: 0.5,
+        meanLuminance: 0.95,
+        glareFraction: 0.01,
+      ),
+    ]);
+    expect(
+      report.resultFor('bright').hasIssue(PhotoQualityIssue.tooBright),
+      isTrue,
+    );
+  });
+
   test('uses configurable thresholds through the same pure evaluation', () {
     final permissive = PhotoQualityGate(
       thresholds: PhotoQualityThresholds(

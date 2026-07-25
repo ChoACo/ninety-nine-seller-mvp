@@ -178,6 +178,13 @@ void main() {
       final tools = requests.single['tools'] as List;
       final filters = (tools.single as Map)['filters'] as Map;
       expect(filters['allowed_domains'], contains('bunjang.co.kr'));
+
+      final cached = await direct.marketQuotes(
+        idempotencyKey: 'market:test-key-repeat',
+        facts: const <String, Object?>{'itemType': '셔츠'},
+      );
+      expect(cached['cached'], isTrue);
+      expect(requests, hasLength(1));
     },
   );
 }

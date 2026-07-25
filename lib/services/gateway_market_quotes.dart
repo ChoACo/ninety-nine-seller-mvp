@@ -134,8 +134,24 @@ MarketObservation _observation(
     modelNumber: _nullableString(value, 'model_number'),
     itemType: _nullableString(value, 'item_type'),
     sourceReason: reason,
+    conditionMatch: _conditionMatch(_nullableString(value, 'condition_match')),
+    isBundle: _nullableBool(value, 'is_bundle') ?? false,
+    isShippingOnly: _nullableBool(value, 'is_shipping_only') ?? false,
+    isPriceNegotiable: _nullableBool(value, 'is_price_negotiable') ?? false,
+    searchStage: _nullableInt(value, 'search_stage') ?? 1,
+    overallMatchScore: _nullableDouble(value, 'overall_match_score'),
+    brandMatchScore: _nullableDouble(value, 'brand_match_score'),
+    categoryMatchScore: _nullableDouble(value, 'category_match_score'),
+    modelMatchScore: _nullableDouble(value, 'model_match_score'),
+    exclusionReason: _nullableString(value, 'exclusion_reason'),
   );
 }
+
+ConditionMatch _conditionMatch(String? value) => switch (value) {
+  'same' => ConditionMatch.same,
+  'nearby' => ConditionMatch.nearby,
+  _ => ConditionMatch.unknown,
+};
 
 MarketSource _marketSource(String value) => switch (value) {
   'bunjang' => MarketSource.bunjang,
@@ -204,6 +220,22 @@ int? _nullableInt(Map<String, Object?> value, String key) {
   final result = value[key];
   if (result == null) return null;
   if (result is! int) throw FormatException('$key must be an integer or null.');
+  return result;
+}
+
+double? _nullableDouble(Map<String, Object?> value, String key) {
+  final result = value[key];
+  if (result == null) return null;
+  if (result is! num || !result.isFinite || result < 0 || result > 1) {
+    throw FormatException('$key must be a number between 0 and 1 or null.');
+  }
+  return result.toDouble();
+}
+
+bool? _nullableBool(Map<String, Object?> value, String key) {
+  final result = value[key];
+  if (result == null) return null;
+  if (result is! bool) throw FormatException('$key must be a boolean or null.');
   return result;
 }
 

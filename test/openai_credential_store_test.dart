@@ -33,13 +33,29 @@ void main() {
         await store.write(apiKey);
         expect(await store.isConfigured(), isTrue);
         expect(await store.read(), apiKey);
+        final metadata = await store.metadata();
+        expect(metadata.configured, isTrue);
+        expect(metadata.lastFour, apiKey.substring(apiKey.length - 4));
+        expect(metadata.maskedLabel, startsWith('••••'));
+        expect(metadata.changedAt, isNotNull);
+
+        await store.recordConnectionResult(
+          succeeded: true,
+          message: 'OpenAI API 연결 성공',
+        );
+        final connected = await store.metadata();
+        expect(connected.connectionSucceeded, isTrue);
+        expect(connected.connectionMessage, 'OpenAI API 연결 성공');
 
         final ciphertext = await File(store.credentialPath).readAsString();
         expect(ciphertext, isNot(contains(apiKey)));
+        final metadataText = await File(store.metadataPath).readAsString();
+        expect(metadataText, isNot(contains(apiKey)));
 
         await store.delete();
         expect(await store.isConfigured(), isFalse);
         expect(await store.read(), isNull);
+        expect(await File(store.metadataPath).exists(), isFalse);
       } finally {
         if (await directory.exists()) {
           await directory.delete(recursive: true);

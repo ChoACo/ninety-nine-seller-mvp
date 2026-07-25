@@ -259,8 +259,11 @@ enum PhotoQualityIssue {
   duplicate,
   blurred,
   tooDark,
+  tooBright,
   glare,
   lowResolution,
+  cropped,
+  rotated,
 }
 
 final class PhotoQualityAssessment {

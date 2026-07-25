@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../models/product_draft.dart';
 import '../models/product_repository.dart';
+import '../services/direct_openai_client.dart';
 import '../services/openai_credential_store.dart';
 
 part 'admin/widgets/admin_backup_panel.part.dart';
@@ -26,7 +27,7 @@ class _AdminScreenState extends State<AdminScreen> {
   final OpenAiCredentialWriter _credentialStore =
       WindowsDpapiOpenAiCredentialStore();
   late Future<List<File>> _backupFilesFuture;
-  late Future<bool> _credentialConfiguredFuture;
+  late Future<OpenAiCredentialMetadata> _credentialMetadataFuture;
   var _busy = false;
   var _credentialBusy = false;
 
@@ -34,7 +35,7 @@ class _AdminScreenState extends State<AdminScreen> {
   void initState() {
     super.initState();
     _backupFilesFuture = widget.repository.listBackupFiles();
-    _credentialConfiguredFuture = _credentialStore.isConfigured();
+    _credentialMetadataFuture = _credentialStore.metadata();
   }
 
   @override
@@ -77,7 +78,7 @@ class _AdminScreenState extends State<AdminScreen> {
   void _reloadCredentialStatus() {
     if (!mounted) return;
     setState(() {
-      _credentialConfiguredFuture = _credentialStore.isConfigured();
+      _credentialMetadataFuture = _credentialStore.metadata();
     });
   }
 
@@ -112,6 +113,29 @@ class _AdminScreenState extends State<AdminScreen> {
     } on OpenAiCredentialException catch (error) {
       _showMessage(error.message);
     } finally {
+      if (mounted) setState(() => _credentialBusy = false);
+    }
+  }
+
+  Future<void> _testOpenAiCredential() async {
+    if (_credentialBusy) return;
+    setState(() => _credentialBusy = true);
+    try {
+      final client = await DirectOpenAiClient.fromCredentialStore();
+      await client.verifyConnection();
+      await _credentialStore.recordConnectionResult(
+        succeeded: true,
+        message: 'OpenAI API 연결 성공',
+      );
+      _showMessage('OpenAI API 연결을 확인했습니다.');
+    } catch (error) {
+      await _credentialStore.recordConnectionResult(
+        succeeded: false,
+        message: error.toString(),
+      );
+      _showMessage('OpenAI 연결 확인 실패: $error');
+    } finally {
+      _reloadCredentialStatus();
       if (mounted) setState(() => _credentialBusy = false);
     }
   }
@@ -292,11 +316,12 @@ class _AdminScreenState extends State<AdminScreen> {
         children: [
           if (_busy || _credentialBusy) const LinearProgressIndicator(),
           _OpenAiCredentialPanel(
-            configuredFuture: _credentialConfiguredFuture,
+            metadataFuture: _credentialMetadataFuture,
             controller: _openAiKeyController,
             busy: _credentialBusy,
             onSave: _saveOpenAiCredential,
             onDelete: _deleteOpenAiCredential,
+            onTest: _testOpenAiCredential,
           ),
           const Divider(height: 1),
           Padding(

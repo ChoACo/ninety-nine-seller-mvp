@@ -22,6 +22,17 @@ enum WorkItemStatus {
 
 enum SaleProfile { general, fast, clearance }
 
+enum AutomationDisposition {
+  autoResolved('AUTO_RESOLVED'),
+  autoRetry('AUTO_RETRY'),
+  autoDeferred('AUTO_DEFERRED'),
+  failedPermanent('FAILED_PERMANENT');
+
+  const AutomationDisposition(this.storageCode);
+
+  final String storageCode;
+}
+
 SaleProfile saleProfileFromStorage(Object? value) {
   final stored = value?.toString().trim();
   return SaleProfile.values.firstWhere(

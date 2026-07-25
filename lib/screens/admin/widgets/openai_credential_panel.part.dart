@@ -2,25 +2,29 @@ part of '../../admin_screen.dart';
 
 class _OpenAiCredentialPanel extends StatelessWidget {
   const _OpenAiCredentialPanel({
-    required this.configuredFuture,
+    required this.metadataFuture,
     required this.controller,
     required this.busy,
     required this.onSave,
     required this.onDelete,
+    required this.onTest,
   });
 
-  final Future<bool> configuredFuture;
+  final Future<OpenAiCredentialMetadata> metadataFuture;
   final TextEditingController controller;
   final bool busy;
   final VoidCallback onSave;
   final VoidCallback onDelete;
+  final VoidCallback onTest;
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<bool>(
-      future: configuredFuture,
+    return FutureBuilder<OpenAiCredentialMetadata>(
+      future: metadataFuture,
       builder: (context, snapshot) {
-        final configured = snapshot.data ?? false;
+        final metadata =
+            snapshot.data ?? const OpenAiCredentialMetadata(configured: false);
+        final configured = metadata.configured;
         return Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
           child: Column(
@@ -46,6 +50,26 @@ class _OpenAiCredentialPanel extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
+              if (configured) ...[
+                Text(
+                  '저장된 키: ${metadata.maskedLabel}'
+                  '${metadata.changedAt == null ? '' : ' · 변경 ${metadata.changedAt}'}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                if (metadata.connectionMessage != null)
+                  Text(
+                    '연결 확인: ${metadata.connectionSucceeded == true ? '성공' : '실패'}'
+                    ' · ${metadata.connectionMessage}'
+                    '${metadata.connectionCheckedAt == null ? '' : ' · ${metadata.connectionCheckedAt}'}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: metadata.connectionSucceeded == true
+                          ? Theme.of(context).colorScheme.primary
+                          : Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                const SizedBox(height: 8),
+              ],
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -81,6 +105,12 @@ class _OpenAiCredentialPanel extends StatelessWidget {
                     label: Text(configured ? '키 교체' : '키 저장'),
                   ),
                   if (configured) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : onTest,
+                      icon: const Icon(Icons.link_outlined),
+                      label: const Text('연결 확인'),
+                    ),
                     const SizedBox(width: 8),
                     OutlinedButton.icon(
                       onPressed: busy ? null : onDelete,

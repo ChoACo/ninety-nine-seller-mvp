@@ -223,7 +223,7 @@ class GatewayProductAnalysisService {
       );
       final roles = <String, String>{
         for (final role in result.recognition.evidence.photoRoles)
-          role.photoId: role.role.name,
+          role.photoId: role.storageValue,
       };
       await store.replaceWorkItemPhotos(
         workItemId,
@@ -278,12 +278,41 @@ class GatewayProductAnalysisService {
         fingerprint: fingerprint,
         reviewReason: draft.reviewReason,
       );
+      final completedItem = await store.getWorkItem(workItemId);
+      if (completedItem != null) {
+        final metadata = _decodeMetadata(completedItem.metadataJson)
+          ..['automationDisposition'] = draft.reviewRequired
+              ? 'AUTO_DEFERRED'
+              : 'AUTO_RESOLVED'
+          ..['completedAtUtc'] = _clock().toUtc().toIso8601String()
+          ..['recognitionModel'] = result.recognition.model
+          ..['recognitionPromptVersion'] = result.recognition.promptVersion;
+        await store.saveWorkItem(
+          WorkItem(
+            id: completedItem.id,
+            batchId: completedItem.batchId,
+            productId: completedItem.productId,
+            position: completedItem.position,
+            status: draft.reviewRequired
+                ? WorkItemStatus.needsReview
+                : WorkItemStatus.ready,
+            lastError: completedItem.lastError,
+            currentJobId: completedItem.currentJobId,
+            pauseReason: completedItem.pauseReason,
+            metadataJson: jsonEncode(metadata),
+            createdAt: completedItem.createdAt,
+            updatedAt: _clock().toUtc(),
+          ),
+        );
+      }
       await store.saveWorkBatch(
         WorkBatch(
           id: batchId,
           name: existingBatch?.name ?? '상품 분석',
           shopMode: shopMode,
-          status: WorkItemStatus.needsReview,
+          status: draft.reviewRequired
+              ? WorkItemStatus.needsReview
+              : WorkItemStatus.ready,
           saleProfile: existingBatch?.saleProfile ?? saleProfile,
           sourceDirectory:
               existingBatch?.sourceDirectory ??
@@ -296,6 +325,7 @@ class GatewayProductAnalysisService {
     } on SellerAnalysisPausedException catch (error) {
       await _updateBatchAfterFailure(
         store,
+        workItemId: workItemId,
         batchId: batchId,
         existingBatch: existingBatch,
         shopMode: shopMode,
@@ -308,6 +338,7 @@ class GatewayProductAnalysisService {
     } on Object {
       await _updateBatchAfterFailure(
         store,
+        workItemId: workItemId,
         batchId: batchId,
         existingBatch: existingBatch,
         shopMode: shopMode,
@@ -365,7 +396,7 @@ class GatewayProductAnalysisService {
           confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
           // Category selection and any recognition issues still own the final
           // ready/review decision even when a price is fully verified.
-          forceReview: true,
+          forceReview: draft.reviewRequired,
         );
     _applyMarketResult(draft, result);
     await repository.save(draft);
@@ -430,6 +461,7 @@ class GatewayProductAnalysisService {
 
   Future<void> _updateBatchAfterFailure(
     ProductRepository repository, {
+    required String workItemId,
     required String batchId,
     required WorkBatch? existingBatch,
     required ShopMode shopMode,
@@ -437,8 +469,34 @@ class GatewayProductAnalysisService {
     required List<File> sourceFiles,
     required WorkItemStatus status,
     required DateTime createdAt,
-  }) {
-    return repository.saveWorkBatch(
+  }) async {
+    final item = await repository.getWorkItem(workItemId);
+    if (item != null) {
+      final retrying =
+          status == WorkItemStatus.paused ||
+          status == WorkItemStatus.pausedCreditRequired;
+      final metadata = _decodeMetadata(item.metadataJson)
+        ..['automationDisposition'] = retrying
+            ? AutomationDisposition.autoRetry.storageCode
+            : AutomationDisposition.failedPermanent.storageCode
+        ..['failedAtUtc'] = _clock().toUtc().toIso8601String();
+      await repository.saveWorkItem(
+        WorkItem(
+          id: item.id,
+          batchId: item.batchId,
+          productId: item.productId,
+          position: item.position,
+          status: status,
+          lastError: item.lastError,
+          currentJobId: item.currentJobId,
+          pauseReason: item.pauseReason,
+          metadataJson: jsonEncode(metadata),
+          createdAt: item.createdAt,
+          updatedAt: _clock().toUtc(),
+        ),
+      );
+    }
+    await repository.saveWorkBatch(
       WorkBatch(
         id: batchId,
         name: existingBatch?.name ?? '상품 분석',
@@ -453,6 +511,16 @@ class GatewayProductAnalysisService {
       ),
     );
   }
+}
+
+Map<String, Object?> _decodeMetadata(String value) {
+  try {
+    final decoded = jsonDecode(value);
+    if (decoded is Map) return Map<String, Object?>.from(decoded);
+  } on FormatException {
+    // Replace malformed legacy metadata with a valid automation record.
+  }
+  return <String, Object?>{};
 }
 
 ProductPriceGroup _productPriceGroup(GatewayRecognitionEvidence evidence) {
