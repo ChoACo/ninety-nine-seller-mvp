@@ -18,7 +18,7 @@
 - [x] 사설 인증서 체계를 제거하고 Ed25519 + SHA-256 기반 경량 업데이트로 전환
 - [x] `main` 새 커밋마다 Windows 설치 파일을 만드는 GitHub Actions 구성
 - [x] 정적 분석 및 전체 자동 테스트
-- [ ] Windows release와 Inno Setup 설치 파일 로컬 검증
+- [x] Windows release와 Inno Setup 설치 파일 로컬 검증
 - [ ] 최종 커밋 push 및 GitHub Actions 최초 배포
 - [ ] 공개 업데이트 매니페스트와 설치 파일 다운로드·설치 검증
 - [ ] 최초 배포 설치 파일 인계 및 후속 작업 준비

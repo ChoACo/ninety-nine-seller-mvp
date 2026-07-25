@@ -1,49 +1,57 @@
-# 새 세션 인계 메모
+# 작업 인계
 
-작성일: 2026-07-22
+작성일: 2026-07-25
 
-## 현재 완료된 사항
+## 프로그램 상태
 
-- Cloudflare Worker/D1/R2, 장치 인증, 외부 오류 보고를 제거하고 설치 파일의 OpenAI Responses API 직접 연결로 전환했다.
-- OpenAI 키는 `tool/release_config.local.json`의 Windows DPAPI 보호 값으로만 보관한다. 원문은 소스, SQLite, 로그, Git에 두지 않는다.
-- Dropbox는 서명된 설치 파일 및 업데이트 매니페스트 배포 용도로만 남겼다. 아직 이번 변경본은 Dropbox에 업로드하지 않았다.
-- 내부 코드서명 인증서로 생성한 기존 설치 파일은 Authenticode `Valid` 및 타임스탬프를 확인했다. SmartScreen 완전 제거는 목표가 아니다.
-- 전체 Flutter 테스트 210개, `flutter analyze`, `tool/verify_source_secrets.ps1`를 통과했다.
-- 실제 사진 `C:\Users\rlaal\Downloads\앨범 1\20260619_153403.jpg`로 라이브 OpenAI 점검을 했다.
-  - 인식 흐름 통과: 첫 판독은 작은 라벨을 보수적으로 `unknown` 처리했고, 전체 흐름 재실행에서는 `Marcelo Burlon County of Milan`, 그래픽 반팔 티셔츠로 판독했다.
-  - 허용 마켓(번개장터·후르츠패밀리·KREAM·당근)만 대상으로 한 시세 검색이 통과했고, 검증된 관측 4건이 반환됐다.
+Ninety Nine Seller는 개인용 Windows 상품 분석 프로그램으로 정리됐다. 현재 기본 흐름은 다음과 같다.
 
-## 이번에 수정한 오류
+```text
+사진 선택·상품별 묶음
+  -> OpenAI 상품 판독
+  -> 허용 마켓 시세 검색과 근거 등급
+  -> 등록 가능/분석 필요/재분석 검수
+  -> 번개장터 xlsx·사진·검증 파일 패키지
+```
 
-OpenAI Responses의 strict JSON schema가 `uniqueItems`를 허용하지 않아 실제 인식 요청이 `invalid_json_schema`로 거절됐다.
+화면은 **사진 작업**, **상품 검수**, **엑셀 내보내기**, **설정** 네 개다. 계절 API, 가격 캐시 관리자, 오프라인 대기열, 숨겨진 관리자 진입, 별도 검수·작업큐 화면은 제거했다. 기존 SQLite 데이터 호환에 필요한 스키마는 유지한다.
 
-- `lib/services/direct_openai_client.dart`에서 근거 사진 ID 배열의 `uniqueItems` 제약을 제거했다.
-- 동일 파일에 원문 응답·사진·키를 남기지 않는 짧은 로컬 진단 문자열을 추가했다.
-- `tool/live_direct_openai_smoke_test.dart`와 `tool/run_live_direct_openai_smoke_test.ps1`를 추가해, 실제 사진으로 인식만 또는 인식+시세를 다시 검증할 수 있다.
+## API 키
 
-## 중단된 작업
+- OpenAI 키는 빌드·설치 파일·Git·SQLite·로그에 포함하지 않는다.
+- 각 Windows 사용자가 설정 화면에서 자신의 키를 등록한다.
+- 저장 위치는 `%LOCALAPPDATA%\NinetyNineSeller\config\openai_key.dpapi`다.
+- 설정 화면은 쓰기 전용 인터페이스를 사용하므로 기존 키를 조회하거나 표시할 수 없다.
+- 화면에는 등록 여부만 표시하며 새 키 교체와 삭제만 제공한다.
+- 평문 복호화는 OpenAI 요청 서비스에만 허용한다.
 
-- `0.1.2+4` 로컬 설치본 재생성은 Windows 런타임 파일 서명/검증 단계에서 오래 걸려 중단했다.
-- 해당 프로세스는 종료했으며 Dropbox 업로드는 시작되지 않았다.
-- `dist/installer/NinetyNineSellerSetup.exe`는 이전 성공 설치본이 남아 있을 수 있으므로, 이번 코드가 반영된 배포본으로 사용하면 안 된다. 새 빌드를 성공적으로 끝낸 뒤에만 사용한다.
+## 배포
 
-## 새 세션의 권장 순서
+- 소스 저장소: `https://github.com/ChoACo/ninety-nine-seller-mvp`
+- 기본 브랜치: `main`
+- 앱 버전: `0.2.0`
+- `main`의 새 커밋은 GitHub Actions Windows 빌드를 실행한다.
+- 워크플로는 비밀 검사, 정적 분석, 전체 테스트, Windows release, Inno Setup을 거친다.
+- Dropbox `latest.json`은 설치 파일 업로드와 Ed25519 서명 검증이 끝난 뒤 마지막에 교체한다.
+- 설치된 앱은 시작 시와 6시간마다 업데이트를 확인한다.
 
-1. `flutter test`, `flutter analyze`, `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tool\verify_source_secrets.ps1`을 실행한다.
-2. 필요하면 실제 사진 재검수:
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tool\run_live_direct_openai_smoke_test.ps1 -ImagePath 'C:\Users\rlaal\Downloads\앨범 1\20260619_153403.jpg'
-   ```
-3. 배포 전에는 새 빌드 번호를 사용해 완전한 로컬 서명 빌드를 만든다. 중단된 build 4와 구분하도록 build 5 이상을 권장한다.
-   ```powershell
-   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\release.ps1 -Version 0.1.2 -Build 5 -ReleaseNotes '직접 OpenAI 실사진 인식 및 시세 검수, Responses JSON 스키마 호환 수정' -SkipTests -SkipUpload
-   ```
-4. 설치 파일의 Authenticode가 `Valid`인지 확인한 뒤, 두 매장 PC 중 한 대에서 설치·사진 검수·업데이트 확인을 먼저 수행한다.
-5. 그 다음에만 Dropbox 배포를 실행한다. Dropbox 업로드는 외부 상태를 변경하므로 새 세션에서 사용자에게 최종 확인을 받는다.
+GitHub Actions secrets의 실제 값과 로컬 `tool/release_config.local.json`은 출력하거나 커밋하지 않는다.
 
-## 보안 및 정리 상태
+## 확인한 품질 게이트
 
-- 라이브 점검의 임시 이미지와 키 정의 JSON은 모두 삭제했다.
-- OpenAI 일회용 RSA 수신 개인키도 삭제했다.
-- `tool/release_config.local.json`은 `.gitignore` 대상이며 원문 키를 출력하거나 공유하지 않는다.
-- 현재 저장소에는 초기 커밋이 없어 전체 프로젝트가 Git 기준 미추적 상태일 수 있다. 파일은 디스크에 저장돼 있지만, 배포 전 별도 Git 초기화/커밋 여부는 사용자 결정이 필요하다.
+- `flutter analyze`
+- 전체 `flutter test`
+- `tool/verify_source_secrets.ps1`
+- `flutter build windows --release`
+- Inno Setup 설치 파일 생성과 SHA-256 기록
+- 현재 사용자 무인 설치
+- 설치된 `0.2.0+4` 앱 실제 실행
+- 네 화면 표시와 저장된 API 키 비노출·교체 전용 UI 확인
+
+## 후속 작업 기준
+
+- 카테고리 ID와 이름은 확인된 번개장터 카탈로그만 사용하고 추측하지 않는다.
+- 사진 품질 문제는 경고로 표시하되 상품 판독 충돌과 근거 부족 가격은 검수로 보낸다.
+- 기능 추가 전 네 화면 중 어느 사용자 흐름에 필요한지 먼저 확인한다.
+- 데이터 스키마 삭제는 기존 사용자 DB 마이그레이션 계획 없이 진행하지 않는다.
+- 새 배포는 버전 또는 더 높은 build 번호로만 게시한다.
