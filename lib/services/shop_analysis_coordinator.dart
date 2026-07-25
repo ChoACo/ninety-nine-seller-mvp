@@ -4,7 +4,6 @@ import 'package:image_picker/image_picker.dart';
 import '../config/shop_mode.dart';
 import '../models/product_draft.dart';
 import '../models/product_repository.dart';
-import '../models/season_snapshot.dart';
 import '../models/workflow_models.dart';
 import 'bunjang_listing_text.dart';
 import 'gateway_product_analysis_service.dart';
@@ -69,7 +68,6 @@ class ShopAnalysisCoordinator extends ChangeNotifier {
   Future<List<ProductDraft>> analyze(
     List<XFile> images,
     int productCount, {
-    SeasonSnapshot? season,
     ProductRepository? repository,
     SaleProfile saleProfile = SaleProfile.general,
   }) async {
@@ -80,7 +78,6 @@ class ShopAnalysisCoordinator extends ChangeNotifier {
       images,
       productCount,
       shopMode: selectedMode,
-      season: season,
       repository: repository,
       saleProfile: saleProfile,
     );

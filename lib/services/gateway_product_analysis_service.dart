@@ -8,7 +8,6 @@ import 'package:image_picker/image_picker.dart';
 import '../config/shop_mode.dart';
 import '../models/product_draft.dart';
 import '../models/product_repository.dart';
-import '../models/season_snapshot.dart';
 import '../models/workflow_models.dart';
 import '../pricing_v2/pricing_models.dart';
 import 'gateway_image_preprocessor.dart';
@@ -54,7 +53,6 @@ class GatewayProductAnalysisService {
     List<XFile> images,
     int productCount, {
     required ShopMode shopMode,
-    SeasonSnapshot? season,
     ProductRepository? repository,
     SaleProfile saleProfile = SaleProfile.general,
     bool confirmUnknownOutcomeRetry = false,
@@ -149,7 +147,6 @@ class GatewayProductAnalysisService {
           currentJobId: jobId,
           metadataJson: jsonEncode(<String, Object?>{
             'sourceFingerprint': fingerprint,
-            'seasonDateKey': season?.dateKey,
           }),
           createdAt: now,
           updatedAt: now,
@@ -490,6 +487,12 @@ void _applyMarketResult(ProductDraft draft, SellerMarketPricingResult result) {
       .map((observation) => observation.source)
       .toSet()
       .length;
+  final evidenceGrade = switch (selectedTier) {
+    EvidenceTier.exact => 'A',
+    EvidenceTier.similar => 'B',
+    EvidenceTier.category => 'C',
+    null => '부족',
+  };
 
   if (recommendation != null) {
     draft
@@ -505,6 +508,7 @@ void _applyMarketResult(ProductDraft draft, SellerMarketPricingResult result) {
       ..pricingSource = PricingSource.marketV2
       ..manualApproved = false
       ..marketEvidence =
+          '근거 신뢰 $evidenceGrade · '
           '검증 출처 ${result.quotes.verifiedSources.length}개 · '
           '채택 매물 ${used.length}개/$sourceCount개 마켓 · '
           '${selectedTier?.name ?? 'none'} 일치';

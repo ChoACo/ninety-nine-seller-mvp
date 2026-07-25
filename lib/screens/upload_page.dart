@@ -10,12 +10,10 @@ import 'package:path/path.dart' as p;
 import '../models/photo_workflow_rules.dart';
 import '../models/workflow_models.dart';
 import '../config/sale_profile_storage.dart';
-import '../models/season_snapshot.dart';
 import '../widgets/cached_thumbnail_image.dart';
 
 part 'upload/widgets/upload_source_controls.part.dart';
 part 'upload/widgets/upload_analysis_controls.part.dart';
-part 'upload/widgets/season_controls.part.dart';
 part 'upload/widgets/upload_batch_summary.part.dart';
 part 'upload/widgets/photo_group_list.part.dart';
 part 'upload/widgets/photo_group_card.part.dart';
@@ -28,9 +26,6 @@ class UploadPage extends StatelessWidget {
     required this.busy,
     this.analysisBusy,
     required this.workingDirectory,
-    required this.seasonSnapshot,
-    required this.seasonBusy,
-    required this.seasonResetTaps,
     required this.batchStatus,
     required this.onPickFolder,
     required this.onPickFiles,
@@ -48,8 +43,6 @@ class UploadPage extends StatelessWidget {
     required this.analysisCancelled,
     required this.onTogglePause,
     required this.onCancelAnalysis,
-    required this.onRefreshSeason,
-    required this.onResetSeason,
     required this.onProductCountChanged,
     required this.onMoveFirstToPrevious,
     required this.onMoveLastToNext,
@@ -65,9 +58,6 @@ class UploadPage extends StatelessWidget {
   final bool busy;
   final bool? analysisBusy;
   final Directory? workingDirectory;
-  final SeasonSnapshot? seasonSnapshot;
-  final bool seasonBusy;
-  final int seasonResetTaps;
   final String? batchStatus;
   final VoidCallback onPickFolder;
   final VoidCallback onPickFiles;
@@ -85,8 +75,6 @@ class UploadPage extends StatelessWidget {
   final bool analysisCancelled;
   final VoidCallback onTogglePause;
   final VoidCallback onCancelAnalysis;
-  final VoidCallback? onRefreshSeason;
-  final VoidCallback? onResetSeason;
   final ValueChanged<int> onProductCountChanged;
   final ValueChanged<int> onMoveFirstToPrevious;
   final ValueChanged<int> onMoveLastToNext;
@@ -237,25 +225,8 @@ class UploadPage extends StatelessWidget {
                         onClearAll: onClearAll,
                       ),
                     ),
-                    const Spacer(),
-                    Flexible(
-                      flex: 2,
-                      child: _SeasonControls(
-                        seasonBusy: seasonBusy,
-                        seasonResetTaps: seasonResetTaps,
-                        onRefreshSeason: onRefreshSeason,
-                        onResetSeason: onResetSeason,
-                      ),
-                    ),
                   ],
                 ),
-                if (seasonSnapshot != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    '${seasonSnapshot!.summary} · 오늘 자정까지 적용',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
                 _UploadBatchSummary(
                   selectedImages: selectedImages,
                   imageGroups: imageGroups,

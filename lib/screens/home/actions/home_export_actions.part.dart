@@ -218,11 +218,9 @@ mixin _HomeExportActions on _HomeStateBase, _HomeErrorFormatting {
   }
 
   Future<String> _publishExcelForPlatform(File file) async {
-    if (!Platform.isAndroid) return file.path;
-    await _androidExports.invokeMethod<String>('saveToDownloads', {
-      'sourcePath': file.path,
-      'fileName': p.basename(file.path),
-    });
-    return 'Download/NinetyNineSeller/${p.basename(file.path)}';
+    if (!Platform.isWindows) {
+      throw UnsupportedError('엑셀 내보내기는 Windows 운영판에서 지원합니다.');
+    }
+    return file.path;
   }
 }

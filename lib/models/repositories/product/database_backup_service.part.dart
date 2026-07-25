@@ -1,6 +1,6 @@
 part of '../../product_repository.dart';
 
-mixin _DatabaseBackupService on _ProductDatabase, _PriceCacheStore {
+mixin _DatabaseBackupService on _ProductDatabase {
   static final _databaseBackupFilePattern = RegExp(
     r'^backup_price_cache_\d{8}\.db$',
   );
@@ -17,13 +17,6 @@ mixin _DatabaseBackupService on _ProductDatabase, _PriceCacheStore {
       onError: (Object _, StackTrace __) {},
     );
     return backup;
-  }
-
-  @override
-  Future<void> _autoBackupDatabaseQuietly() async {
-    try {
-      await autoBackupDatabase();
-    } catch (_) {}
   }
 
   Future<void> _writeDatabaseBackup() async {

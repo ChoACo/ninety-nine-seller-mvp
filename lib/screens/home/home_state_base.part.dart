@@ -1,7 +1,6 @@
 part of '../home_screen.dart';
 
 const _folderSelector = MethodChannel('ninety_nine/folder_selector');
-const _androidExports = MethodChannel('ninety_nine/android_exports');
 
 abstract class _HomeStateBase extends State<HomeScreen> {
   final _repo = ProductRepository();
@@ -9,19 +8,9 @@ abstract class _HomeStateBase extends State<HomeScreen> {
   final _appUpdateService = const AppUpdateService();
   final _openAiCredentialStore = WindowsDpapiOpenAiCredentialStore();
   final _exportPackageService = BunjangExportPackageService();
-  final _seasonService = SeasonService();
   final _saleProfileStorage = const SaleProfileStorage();
   final _picker = ImagePicker();
-  final _pages = const [
-    '작업함',
-    '묶음 확인',
-    '분석 큐',
-    '검수 작업대',
-    '등록 대기',
-    '내보내기 기록',
-    '검수 목록',
-    '설정',
-  ];
+  final _pages = const ['사진 작업', '상품 검수', '엑셀 내보내기', '설정'];
   var _pageIndex = 0;
   var _selectedImages = <XFile>[];
   var _imageGroups = <List<XFile>>[];
@@ -42,8 +31,6 @@ abstract class _HomeStateBase extends State<HomeScreen> {
   final _activeReanalysisIds = <String>{};
   final _cancelledReanalysisIds = <String>{};
   var _shopModeLoading = true;
-  var _seasonBusy = false;
-  var _seasonResetTaps = 0;
   var _adminOpening = false;
   var _updateChecking = false;
   var _updateLaunching = false;
@@ -51,7 +38,6 @@ abstract class _HomeStateBase extends State<HomeScreen> {
   Timer? _updateCheckTimer;
   AppUpdateManifest? _availableUpdate;
   Directory? _workingDirectory;
-  SeasonSnapshot? _seasonSnapshot;
   String? _batchStatus;
   String? _lastExcelPath;
   String? _selectedReviewProductId;
@@ -64,7 +50,6 @@ abstract class _HomeStateBase extends State<HomeScreen> {
     _loadShopMode();
     _loadSaleProfile();
     _loadSaved();
-    _loadSeasonCache();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !Platform.isWindows) return;
       unawaited(_ensureOpenAiCredentialConfigured());
@@ -94,11 +79,7 @@ abstract class _HomeStateBase extends State<HomeScreen> {
 
   Future<void> _loadSaved();
 
-  Future<void> _loadSeasonCache();
-
   Future<void> _checkForUpdatesAtStartup();
 
   Future<void> _ensureOpenAiCredentialConfigured();
-
-  String _seasonFailureMessage(Object error);
 }

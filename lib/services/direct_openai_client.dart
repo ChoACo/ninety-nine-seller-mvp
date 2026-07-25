@@ -54,7 +54,7 @@ final class DirectOpenAiClient
   }
 
   static Future<DirectOpenAiClient> fromCredentialStore({
-    OpenAiCredentialStore? credentialStore,
+    OpenAiCredentialReader? credentialStore,
   }) async {
     final store = credentialStore ?? WindowsDpapiOpenAiCredentialStore();
     final apiKey = await store.read();

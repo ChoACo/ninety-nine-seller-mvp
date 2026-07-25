@@ -21,7 +21,6 @@ import '../models/product_draft.dart';
 import '../models/product_reanalysis_merge.dart';
 import '../models/reanalysis_workflow_policy.dart';
 import '../models/product_repository.dart';
-import '../models/season_snapshot.dart';
 import '../models/workflow_models.dart';
 import '../services/app_update_service.dart';
 import '../services/analysis_errors.dart';
@@ -30,15 +29,12 @@ import '../services/listing_text_service.dart';
 import '../services/openai_credential_store.dart';
 import '../services/seller_analysis_workflow_service.dart';
 import '../services/seller_ai_gateway.dart';
-import '../services/season_service.dart';
 import '../services/shop_analysis_coordinator.dart';
 import 'admin_screen.dart';
 import 'export_page.dart';
 import 'product_editor.dart';
-import 'review_workspace_page.dart';
 import 'saved_page.dart';
 import 'upload_page.dart';
-import 'workflow_queue_page.dart';
 
 part 'home/dialogs/bunjang_registration_dialog.part.dart';
 part 'home/home_state_base.part.dart';
@@ -47,10 +43,8 @@ part 'home/actions/home_error_formatting.part.dart';
 part 'home/actions/home_export_actions.part.dart';
 part 'home/actions/home_photo_picker_actions.part.dart';
 part 'home/actions/home_product_actions.part.dart';
-part 'home/actions/home_season_actions.part.dart';
 part 'home/actions/home_shop_mode_actions.part.dart';
 part 'home/actions/home_system_actions.part.dart';
-part 'home/widgets/admin_shortcut_scope.part.dart';
 part 'home/widgets/shop_mode_selector.part.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -63,7 +57,6 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends _HomeStateBase
     with
         _HomeShopModeActions,
-        _HomeSeasonActions,
         _HomePhotoPickerActions,
         _HomeErrorFormatting,
         _HomeProductActions,
@@ -74,11 +67,6 @@ class _HomeScreenState extends _HomeStateBase
   Widget build(BuildContext context) {
     final modeProducts = _savedProducts
         .where((product) => product.shopMode == _shopMode)
-        .toList(growable: false);
-    final reviewProducts = modeProducts
-        .where(
-          (product) => product.reviewRequired && !product.reanalysisPending,
-        )
         .toList(growable: false);
     final modeExportRuns = _exportRuns
         .where((run) => run.batchId?.startsWith('${_shopMode.name}-') ?? false)
@@ -111,9 +99,6 @@ class _HomeScreenState extends _HomeStateBase
       busy: _busy || _reanalysisBusy,
       analysisBusy: _mainAnalysisBusy,
       workingDirectory: _workingDirectory,
-      seasonSnapshot: _seasonSnapshot,
-      seasonBusy: _seasonBusy,
-      seasonResetTaps: _seasonResetTaps,
       batchStatus: _batchStatus,
       onPickFolder: _pickFolder,
       onPickFiles: _pickImageFiles,
@@ -141,16 +126,6 @@ class _HomeScreenState extends _HomeStateBase
       analysisCancelled: _analysisCancelled,
       onTogglePause: _toggleAnalysisPause,
       onCancelAnalysis: _cancelAnalysis,
-      onRefreshSeason:
-          _busy ||
-              _reanalysisBusy ||
-              _seasonBusy ||
-              _seasonSnapshot?.isCurrentDay == true
-          ? null
-          : _refreshSeason,
-      onResetSeason: _busy || _reanalysisBusy || _seasonBusy
-          ? null
-          : _tapSeasonCacheControl,
       onProductCountChanged: _setProductCount,
       onMoveFirstToPrevious: _moveFirstToPrevious,
       onMoveLastToNext: _moveLastToNext,
@@ -161,30 +136,9 @@ class _HomeScreenState extends _HomeStateBase
       onMoveImageToGroup: _moveImageToGroup,
     );
     final page = switch (_pageIndex) {
-      0 || 1 => uploadPage,
-      2 => WorkflowQueuePage(
-        items: _recoverableItems,
-        busy: _workflowRecoveryBusy,
-        onContinue: _continueRecoveredWork,
-        onMoveToReview: _moveRecoveredToReview,
-        onCancel: _cancelRecoveredWork,
-      ),
-      3 => ReviewWorkspacePage(
-        products: reviewProducts,
-        repository: _repo,
-        selectedProductId: _selectedReviewProductId,
-        onSelected: (product) =>
-            setState(() => _selectedReviewProductId = product?.id),
-        onSave: (original, updated, reason) => _saveDraft(
-          updated,
-          previous: original.copy(),
-          manualReason: reason,
-        ),
-        onRegister: _registerReviewProduct,
-        onDelete: _deleteProduct,
-      ),
-      4 => buildSavedPage(SavedPageScope.ready, 'ready'),
-      5 => ExportPage(
+      0 => uploadPage,
+      1 => buildSavedPage(SavedPageScope.ready, 'products'),
+      2 => ExportPage(
         products: modeProducts,
         runs: modeExportRuns,
         busy: _busy || _reanalysisBusy,
@@ -194,101 +148,95 @@ class _HomeScreenState extends _HomeStateBase
         onRecreate: _recreateExport,
         onClear: _clearProducts,
       ),
-      6 => buildSavedPage(SavedPageScope.review, 'problems'),
       _ => AdminScreen(repository: _repo),
     };
 
-    return AdminShortcutScope(
-      onOpenAdmin: () => unawaited(_openAdmin()),
-      child: Scaffold(
-        body: Column(
-          children: [
-            Material(
-              color: Theme.of(context).colorScheme.surfaceContainer,
-              child: SafeArea(
-                bottom: false,
-                minimum: const EdgeInsets.all(8),
-                child: Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const _BrandBanner(),
-                    SizedBox(
-                      width: 440,
-                      child: _ShopModeSelector(
-                        selectedMode: _shopMode,
-                        onSelectionChanged:
-                            _busy || _reanalysisBusy || _shopModeLoading
-                            ? null
-                            : (selection) => _changeShopMode(selection.first),
-                      ),
+    return Scaffold(
+      body: Column(
+        children: [
+          Material(
+            color: Theme.of(context).colorScheme.surfaceContainer,
+            child: SafeArea(
+              bottom: false,
+              minimum: const EdgeInsets.all(8),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const _BrandBanner(),
+                  SizedBox(
+                    width: 440,
+                    child: _ShopModeSelector(
+                      selectedMode: _shopMode,
+                      onSelectionChanged:
+                          _busy || _reanalysisBusy || _shopModeLoading
+                          ? null
+                          : (selection) => _changeShopMode(selection.first),
                     ),
-                    if (Platform.isWindows)
-                      SizedBox(
-                        height: 44,
-                        child: FilledButton.tonalIcon(
-                          onPressed: _updateLaunching || _updateChecking
-                              ? null
-                              : _confirmAndStartUpdate,
-                          icon: _updateLaunching || _updateChecking
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.system_update_alt),
-                          label: Text(
-                            _availableUpdate == null
-                                ? '업데이트 확인'
-                                : 'v${_availableUpdate!.version.versionName} 업데이트',
-                          ),
+                  ),
+                  if (Platform.isWindows)
+                    SizedBox(
+                      height: 44,
+                      child: FilledButton.tonalIcon(
+                        onPressed: _updateLaunching || _updateChecking
+                            ? null
+                            : _confirmAndStartUpdate,
+                        icon: _updateLaunching || _updateChecking
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.system_update_alt),
+                        label: Text(
+                          _availableUpdate == null
+                              ? '업데이트 확인'
+                              : 'v${_availableUpdate!.version.versionName} 업데이트',
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
             ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final extended = constraints.maxWidth >= 1100;
-                  return Row(
-                    children: [
-                      NavigationRail(
-                        extended: extended,
-                        minExtendedWidth: 220,
-                        selectedIndex: _pageIndex,
-                        onDestinationSelected: (index) =>
-                            setState(() => _pageIndex = index),
-                        labelType: extended
-                            ? NavigationRailLabelType.none
-                            : NavigationRailLabelType.selected,
-                        destinations: [
-                          for (var index = 0; index < _pages.length; index++)
-                            NavigationRailDestination(
-                              icon: Tooltip(
-                                message: _pages[index],
-                                child: Icon(_workspaceIcons[index]),
-                              ),
-                              selectedIcon: Icon(
-                                _workspaceSelectedIcons[index],
-                              ),
-                              label: Text(_pages[index]),
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final extended = constraints.maxWidth >= 1100;
+                return Row(
+                  children: [
+                    NavigationRail(
+                      extended: extended,
+                      minExtendedWidth: 220,
+                      selectedIndex: _pageIndex,
+                      onDestinationSelected: (index) =>
+                          setState(() => _pageIndex = index),
+                      labelType: extended
+                          ? NavigationRailLabelType.none
+                          : NavigationRailLabelType.selected,
+                      destinations: [
+                        for (var index = 0; index < _pages.length; index++)
+                          NavigationRailDestination(
+                            icon: Tooltip(
+                              message: _pages[index],
+                              child: Icon(_workspaceIcons[index]),
                             ),
-                        ],
-                      ),
-                      const VerticalDivider(width: 1),
-                      Expanded(child: page),
-                    ],
-                  );
-                },
-              ),
+                            selectedIcon: Icon(_workspaceSelectedIcons[index]),
+                            label: Text(_pages[index]),
+                          ),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: page),
+                  ],
+                );
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -332,23 +280,15 @@ class _BrandBanner extends StatelessWidget {
 }
 
 const _workspaceIcons = <IconData>[
-  Icons.inbox_outlined,
   Icons.photo_library_outlined,
-  Icons.pending_actions_outlined,
   Icons.fact_check_outlined,
-  Icons.inventory_2_outlined,
-  Icons.history_outlined,
-  Icons.rule_folder_outlined,
+  Icons.table_view_outlined,
   Icons.settings_outlined,
 ];
 
 const _workspaceSelectedIcons = <IconData>[
-  Icons.inbox,
   Icons.photo_library,
-  Icons.pending_actions,
   Icons.fact_check,
-  Icons.inventory_2,
-  Icons.history,
-  Icons.rule_folder,
+  Icons.table_view,
   Icons.settings,
 ];

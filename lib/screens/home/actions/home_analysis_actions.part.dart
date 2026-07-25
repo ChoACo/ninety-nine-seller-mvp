@@ -232,7 +232,6 @@ mixin _HomeAnalysisActions on _HomeStateBase, _HomeErrorFormatting {
         final drafts = await _analysisCoordinator.analyze(
           photos.map((photo) => XFile(photo.path)).toList(growable: false),
           1,
-          season: _seasonSnapshot,
           repository: _repo,
           saleProfile: batch.saleProfile,
         );
@@ -542,7 +541,6 @@ mixin _HomeAnalysisActions on _HomeStateBase, _HomeErrorFormatting {
           final drafts = await _analysisCoordinator.analyze(
             images,
             1,
-            season: _seasonSnapshot,
             repository: _repo,
             saleProfile: _saleProfile,
           );
@@ -724,7 +722,6 @@ mixin _HomeAnalysisActions on _HomeStateBase, _HomeErrorFormatting {
         final drafts = await _analysisCoordinator.analyze(
           images,
           1,
-          season: _seasonSnapshot,
           repository: _repo,
           saleProfile: _saleProfile,
         );

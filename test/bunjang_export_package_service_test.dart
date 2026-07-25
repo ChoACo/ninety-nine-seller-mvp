@@ -256,14 +256,15 @@ void main() {
       final outputRoot = Directory(p.join(testRoot.path, '내보내기 결과'));
       final stopwatch = Stopwatch()..start();
 
-      final package = await BunjangExportPackageService(
-        clock: () => DateTime.utc(2026, 7, 22, 13),
-        idFactory: () => 'hundred-products',
-      ).create(
-        batchId: '한글-배치-100',
-        products: products,
-        outputRoot: outputRoot,
-      );
+      final package =
+          await BunjangExportPackageService(
+            clock: () => DateTime.utc(2026, 7, 22, 13),
+            idFactory: () => 'hundred-products',
+          ).create(
+            batchId: '한글-배치-100',
+            products: products,
+            outputRoot: outputRoot,
+          );
       stopwatch.stop();
 
       expect(package.productCount, 100);
@@ -278,10 +279,7 @@ void main() {
           .cast<Map<String, dynamic>>();
       expect(manifestProducts, hasLength(100));
       expect(images, hasLength(100));
-      expect(
-        images.map((entry) => entry['fileName']).toSet(),
-        hasLength(100),
-      );
+      expect(images.map((entry) => entry['fileName']).toSet(), hasLength(100));
       final workbook = Excel.decodeBytes(await package.workbook.readAsBytes());
       expect(workbook['시트1'].maxRows, greaterThanOrEqualTo(105));
       expect(

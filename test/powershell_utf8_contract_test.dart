@@ -19,10 +19,9 @@ void main() {
           bytes[0] == 0xEF &&
           bytes[1] == 0xBB &&
           bytes[2] == 0xBF;
-      final source = utf8.decode(bytes, allowMalformed: false).replaceFirst(
-        '\uFEFF',
-        '',
-      );
+      final source = utf8
+          .decode(bytes, allowMalformed: false)
+          .replaceFirst('\uFEFF', '');
       final hasNonAscii = source.runes.any((codePoint) => codePoint > 0x7F);
       if (hasNonAscii) {
         expect(

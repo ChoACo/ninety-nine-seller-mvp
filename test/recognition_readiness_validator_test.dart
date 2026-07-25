@@ -163,7 +163,7 @@ void main() {
     expect(preblocked.isReady, isFalse);
   });
 
-  test('blocks photos that fail the canonical quality assessment', () {
+  test('keeps photo quality findings visible without blocking analysis', () {
     final readiness = validator.validate(
       _result(
         photos: [
@@ -180,7 +180,11 @@ void main() {
       ),
     );
 
-    expect(_codes(readiness), contains(ReviewIssueCode.photoQuality));
+    expect(readiness.isReady, isTrue);
+    expect(
+      readiness.issues.map((issue) => issue.code),
+      contains(ReviewIssueCode.photoQuality),
+    );
   });
 
   test('rejects readiness thresholds outside zero to one', () {

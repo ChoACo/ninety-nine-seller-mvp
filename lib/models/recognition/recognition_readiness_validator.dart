@@ -75,7 +75,7 @@ final class RecognitionReadinessValidator {
       issues.add(
         ReviewIssue(
           code: ReviewIssueCode.photoQuality,
-          severity: ReviewSeverity.blocking,
+          severity: ReviewSeverity.warning,
           field: 'photos',
           message: names.isEmpty
               ? '${photo.id} 사진의 품질 확인이 필요합니다.'

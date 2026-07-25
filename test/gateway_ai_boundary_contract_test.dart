@@ -80,6 +80,8 @@ void main() {
     expect(panel, contains('obscureText: true'));
     expect(panel, isNot(contains('Icons.visibility')));
     expect(admin, isNot(contains('_openAiKeyController.text =')));
+    expect(admin, contains('OpenAiCredentialWriter _credentialStore'));
+    expect(admin, isNot(contains('_credentialStore.read()')));
     expect(
       admin,
       contains('_credentialStore.write(_openAiKeyController.text)'),

@@ -51,11 +51,6 @@ mixin _HomeErrorFormatting on _HomeStateBase {
     return 'AI 분석 실패: ${_safeErrorText(error)}';
   }
 
-  @override
-  String _seasonFailureMessage(Object error) {
-    return _safeErrorText(error);
-  }
-
   String _safeErrorText(Object error) {
     final redacted = error.toString().replaceAll(
       RegExp(r'sk-[A-Za-z0-9_-]{8,}'),

@@ -13,15 +13,20 @@ final class OpenAiCredentialException implements Exception {
   String toString() => message;
 }
 
-abstract interface class OpenAiCredentialStore {
-  Future<bool> isConfigured();
-
+abstract interface class OpenAiCredentialReader {
   Future<String?> read();
+}
+
+abstract interface class OpenAiCredentialWriter {
+  Future<bool> isConfigured();
 
   Future<void> write(String apiKey);
 
   Future<void> delete();
 }
+
+abstract interface class OpenAiCredentialStore
+    implements OpenAiCredentialReader, OpenAiCredentialWriter {}
 
 /// Stores the OpenAI API key for the current Windows account.
 ///
