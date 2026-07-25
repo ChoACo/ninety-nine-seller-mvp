@@ -52,10 +52,7 @@ mixin _HomeErrorFormatting on _HomeStateBase {
   }
 
   String _safeErrorText(Object error) {
-    final redacted = error.toString().replaceAll(
-      RegExp(r'sk-[A-Za-z0-9_-]{8,}'),
-      'sk-***',
-    );
+    final redacted = redactSensitiveText(error);
     final normalized = redacted.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (normalized.isEmpty) return '원인을 알 수 없는 오류';
     return normalized.length <= 600

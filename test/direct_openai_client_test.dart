@@ -13,11 +13,19 @@ void main() {
   final requests = <Map<String, Object?>>[];
   var reviewFailure = false;
   var reviewChangesNonCoreField = false;
+  var settledCoreFields = false;
+  double? inferredItemTypeConfidence;
+  double? inferredCategoryConfidence;
+  var unknownCategoryId = false;
 
   setUp(() async {
     requests.clear();
     reviewFailure = false;
     reviewChangesNonCoreField = false;
+    settledCoreFields = false;
+    inferredItemTypeConfidence = null;
+    inferredCategoryConfidence = null;
+    unknownCategoryId = false;
     directory = await Directory.systemTemp.createTemp('direct_openai_client_');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     unawaited(() async {
@@ -43,6 +51,10 @@ void main() {
                 body,
                 reviewChangesNonCoreField:
                     reviewChangesNonCoreField && _isRecognitionReview(body),
+                settledCoreFields: settledCoreFields,
+                inferredItemTypeConfidence: inferredItemTypeConfidence,
+                inferredCategoryConfidence: inferredCategoryConfidence,
+                unknownCategoryId: unknownCategoryId,
               ),
             ),
           );
@@ -60,6 +72,7 @@ void main() {
   DirectOpenAiClient client() => DirectOpenAiClient(
     apiKey: 'local-test-direct-key-at-least-twenty-characters',
     responsesUri: Uri.parse('http://127.0.0.1:${server.port}/v1/responses'),
+    recognitionReviewModel: directRecognitionReviewModel,
     allowInsecureLoopbackForTesting: true,
   );
 
@@ -141,13 +154,11 @@ void main() {
       expect(parsed.review.performed, isTrue);
       expect(
         parsed.review.fields,
-        containsAll(<String>[
-          'brand',
-          'model_number',
-          'label_size',
-          'recommended_size',
-        ]),
+        containsAll(<String>['brand', 'label_size']),
       );
+      expect(parsed.review.fields, isNot(contains('model_number')));
+      expect(parsed.review.fields, isNot(contains('recommended_size')));
+      expect(parsed.review.model, directRecognitionReviewModel);
       expect(requests, hasLength(2));
       final input = (requests.first['input'] as List).single as Map;
       final content = input['content'] as List;
@@ -156,11 +167,221 @@ void main() {
       );
       expect(imagePart['image_url'], startsWith('data:image/jpeg;base64,'));
       expect(requests.every((request) => request['store'] == false), isTrue);
+      for (final request in requests) {
+        expect((request['reasoning'] as Map)['effort'], 'low');
+        expect((request['text'] as Map)['verbosity'], 'low');
+      }
       final reviewContent =
           ((requests.last['input'] as List).single as Map)['content'] as List;
       expect((reviewContent.first as Map)['text'], contains('재확인 대상 필드'));
+      expect(requests.last['model'], directRecognitionReviewModel);
+      expect(
+        reviewContent
+            .whereType<Map>()
+            .where((part) => part['type'] == 'input_image')
+            .every((part) => part['detail'] == 'high'),
+        isTrue,
+      );
     },
   );
+
+  test('recommended_size만 불확실하면 고해상도 재확인을 실행하지 않는다', () async {
+    settledCoreFields = true;
+    final image = File('${directory.path}${Platform.pathSeparator}photo.jpg');
+    await image.writeAsBytes(<int>[0xff, 0xd8, 0xff, 0xd9]);
+    final direct = client();
+    final session = await direct.createAnalysisSession(
+      workItemId: 'item_recommended_size_only',
+      photoCount: 1,
+    );
+    await direct.uploadAnalysisImage(
+      sessionId: session['sessionId']! as String,
+      slot: 0,
+      file: image,
+    );
+
+    final result = await direct.runAnalysis(
+      sessionId: session['sessionId']! as String,
+      idempotencyKey: 'recognition:recommended-size-only',
+    );
+
+    final parsed = GatewayRecognitionResult.fromGatewayResponse(result);
+    expect(parsed.evidence.recommendedSize.status.name, 'unknown');
+    expect(parsed.review.performed, isFalse);
+    expect(requests, hasLength(1));
+  });
+
+  test('임계 이상 inferred는 유지하고 임계 미만 inferred만 재확인한다', () async {
+    settledCoreFields = true;
+    final image = File('${directory.path}${Platform.pathSeparator}photo.jpg');
+    await image.writeAsBytes(<int>[0xff, 0xd8, 0xff, 0xd9]);
+    final direct = client();
+
+    Future<GatewayRecognitionResult> analyze(
+      String suffix,
+      double confidence,
+    ) async {
+      inferredItemTypeConfidence = confidence;
+      final session = await direct.createAnalysisSession(
+        workItemId: 'item_inferred_$suffix',
+        photoCount: 1,
+      );
+      await direct.uploadAnalysisImage(
+        sessionId: session['sessionId']! as String,
+        slot: 0,
+        file: image,
+      );
+      final result = await direct.runAnalysis(
+        sessionId: session['sessionId']! as String,
+        idempotencyKey: 'recognition:inferred-$suffix',
+      );
+      return GatewayRecognitionResult.fromGatewayResponse(result);
+    }
+
+    final accepted = await analyze('accepted', 0.85);
+    expect(accepted.review.performed, isFalse);
+    expect(requests, hasLength(1));
+
+    requests.clear();
+    final reviewed = await analyze('reviewed', 0.84);
+    expect(reviewed.review.performed, isTrue);
+    expect(reviewed.review.fields, contains('item_type'));
+    expect(reviewed.review.model, directRecognitionModel);
+    expect(requests, hasLength(2));
+    expect(requests.last['model'], directRecognitionModel);
+    final reviewContent =
+        ((requests.last['input'] as List).single as Map)['content'] as List;
+    expect(
+      reviewContent
+          .whereType<Map>()
+          .where((part) => part['type'] == 'input_image')
+          .every((part) => part['detail'] == 'low'),
+      isTrue,
+    );
+  });
+
+  test('낮은 신뢰 category_id만으로 같은 사진을 고해상도 재검수하지 않는다', () async {
+    settledCoreFields = true;
+    inferredCategoryConfidence = 0.84;
+    final image = File('${directory.path}${Platform.pathSeparator}photo.jpg');
+    await image.writeAsBytes(<int>[0xff, 0xd8, 0xff, 0xd9]);
+    final direct = client();
+    final session = await direct.createAnalysisSession(
+      workItemId: 'item_category_deferred',
+      photoCount: 1,
+    );
+    await direct.uploadAnalysisImage(
+      sessionId: session['sessionId']! as String,
+      slot: 0,
+      file: image,
+    );
+
+    final result = await direct.runAnalysis(
+      sessionId: session['sessionId']! as String,
+      idempotencyKey: 'recognition:category-deferred',
+    );
+
+    final parsed = GatewayRecognitionResult.fromGatewayResponse(result);
+    expect(parsed.evidence.categoryId.confidence, 0.84);
+    expect(parsed.review.performed, isFalse);
+    expect(requests, hasLength(1));
+  });
+
+  test('category_id 분류 재확인은 정밀 모델의 low 입력을 기록한다', () async {
+    settledCoreFields = true;
+    inferredItemTypeConfidence = 0.84;
+    unknownCategoryId = true;
+    final image = File('${directory.path}${Platform.pathSeparator}photo.jpg');
+    await image.writeAsBytes(<int>[0xff, 0xd8, 0xff, 0xd9]);
+    final direct = client();
+    final session = await direct.createAnalysisSession(
+      workItemId: 'item_classification_review',
+      photoCount: 1,
+    );
+    await direct.uploadAnalysisImage(
+      sessionId: session['sessionId']! as String,
+      slot: 0,
+      file: image,
+    );
+
+    final result = await direct.runAnalysis(
+      sessionId: session['sessionId']! as String,
+      idempotencyKey: 'recognition:classification-review',
+    );
+
+    final parsed = GatewayRecognitionResult.fromGatewayResponse(result);
+    expect(
+      parsed.review.fields,
+      containsAll(<String>['item_type', 'category_id']),
+    );
+    expect(parsed.review.model, directRecognitionReviewModel);
+    expect(requests.last['model'], directRecognitionReviewModel);
+    final reviewContent =
+        ((requests.last['input'] as List).single as Map)['content'] as List;
+    expect(
+      reviewContent
+          .whereType<Map>()
+          .where((part) => part['type'] == 'input_image')
+          .every((part) => part['detail'] == 'low'),
+      isTrue,
+    );
+  });
+
+  test('재확인은 관련 사진의 원본 ID를 유지해 최대 3장만 high로 보낸다', () async {
+    final direct = client();
+    final images = <File>[];
+    for (var index = 0; index < 5; index++) {
+      final image = File(
+        '${directory.path}${Platform.pathSeparator}photo-$index.jpg',
+      );
+      await image.writeAsBytes(<int>[0xff, 0xd8, index, 0xff, 0xd9]);
+      images.add(image);
+    }
+    final session = await direct.createAnalysisSession(
+      workItemId: 'item_review_photo_limit',
+      photoCount: images.length,
+    );
+    for (var index = 0; index < images.length; index++) {
+      await direct.uploadAnalysisImage(
+        sessionId: session['sessionId']! as String,
+        slot: index,
+        file: images[index],
+      );
+    }
+
+    final result = await direct.runAnalysis(
+      sessionId: session['sessionId']! as String,
+      idempotencyKey: 'recognition:review-photo-limit',
+    );
+
+    final parsed = GatewayRecognitionResult.fromGatewayResponse(result);
+    expect(parsed.review.performed, isTrue);
+    expect(requests, hasLength(2));
+    final initialContent =
+        ((requests.first['input'] as List).single as Map)['content'] as List;
+    final reviewContent =
+        ((requests.last['input'] as List).single as Map)['content'] as List;
+    final initialImages = initialContent
+        .whereType<Map>()
+        .where((part) => part['type'] == 'input_image')
+        .toList();
+    final reviewImages = reviewContent
+        .whereType<Map>()
+        .where((part) => part['type'] == 'input_image')
+        .toList();
+    final reviewPhotoIds = reviewContent
+        .whereType<Map>()
+        .where((part) => part['type'] == 'input_text')
+        .map((part) => part['text'])
+        .whereType<String>()
+        .where((text) => text.startsWith('PHOTO_ID='))
+        .map((text) => text.substring('PHOTO_ID='.length))
+        .toList();
+    expect(initialImages, hasLength(5));
+    expect(reviewImages, hasLength(3));
+    expect(reviewImages.every((image) => image['detail'] == 'high'), isTrue);
+    expect(reviewPhotoIds, <String>['photo-1', 'photo-2', 'photo-3']);
+  });
 
   test(
     'market research accepts only cited, allowed marketplace URLs',
@@ -204,6 +425,10 @@ bool _isRecognitionReview(Object? body) {
 Map<String, Object?> _responseFor(
   Object? body, {
   bool reviewChangesNonCoreField = false,
+  bool settledCoreFields = false,
+  double? inferredItemTypeConfidence,
+  double? inferredCategoryConfidence,
+  bool unknownCategoryId = false,
 }) {
   final request = Map<String, Object?>.from(body as Map);
   if (request.containsKey('tools')) {
@@ -241,6 +466,35 @@ Map<String, Object?> _responseFor(
       'usage': const <String, Object?>{'total_tokens': 123},
     };
   }
+  final photoIds = _requestPhotoIds(request);
+  final evidencePhotoId = photoIds.first;
+  final textFields = <String, Object?>{
+    for (final field in _textFields) field: _unknown(),
+  };
+  if (settledCoreFields) {
+    textFields
+      ..['brand'] = _observed('테스트 브랜드', evidencePhotoId)
+      ..['model_number'] = _observed('MODEL-1', evidencePhotoId)
+      ..['item_type'] = inferredItemTypeConfidence == null
+          ? _observed('셔츠', evidencePhotoId)
+          : _inferred('셔츠', evidencePhotoId, inferredItemTypeConfidence)
+      ..['label_size'] = _observed('M', evidencePhotoId);
+  } else {
+    textFields['item_type'] = _observed('셔츠', evidencePhotoId);
+  }
+  textFields['color'] = _observed(
+    reviewChangesNonCoreField ? '빨강' : '검정',
+    evidencePhotoId,
+  );
+  if (inferredCategoryConfidence != null) {
+    textFields['category_id'] = _inferred(
+      '320210100',
+      evidencePhotoId,
+      inferredCategoryConfidence,
+    );
+  } else if (unknownCategoryId) {
+    textFields['category_id'] = _unknown();
+  }
   return <String, Object?>{
     'status': 'completed',
     'output': <Object?>[
@@ -252,24 +506,54 @@ Map<String, Object?> _responseFor(
             'text': jsonEncode(<String, Object?>{
               'schema_version': 1,
               'fields': <String, Object?>{
-                for (final field in _textFields) field: _unknown(),
-                'item_type': _observed('셔츠'),
-                'color': _observed(reviewChangesNonCoreField ? '빨강' : '검정'),
+                ...textFields,
                 'high_risk_brand': _unknown(),
                 'authenticity_concern': _unknown(),
               },
-              'photo_roles': const <Object?>[
-                <String, Object?>{
-                  'photo_id': 'photo-0',
-                  'role': 'front',
-                  'confidence': 0.95,
-                },
+              'photo_roles': <Object?>[
+                for (final photoId in photoIds)
+                  <String, Object?>{
+                    'photo_id': photoId,
+                    'roles': <String>[_testPhotoRole(photoId)],
+                    'quality_issues': const <String>[],
+                    'visible_text': null,
+                    'confidence': 0.95,
+                  },
               ],
             }),
           },
         ],
       },
     ],
+  };
+}
+
+List<String> _requestPhotoIds(Map<String, Object?> request) {
+  final input = request['input'];
+  if (input is! List || input.isEmpty || input.first is! Map) {
+    return const <String>['photo-0'];
+  }
+  final content = (input.first as Map)['content'];
+  if (content is! List) return const <String>['photo-0'];
+  final photoIds = content
+      .whereType<Map>()
+      .where((part) => part['type'] == 'input_text')
+      .map((part) => part['text'])
+      .whereType<String>()
+      .where((text) => text.startsWith('PHOTO_ID='))
+      .map((text) => text.substring('PHOTO_ID='.length))
+      .toList(growable: false);
+  return photoIds.isEmpty ? const <String>['photo-0'] : photoIds;
+}
+
+String _testPhotoRole(String photoId) {
+  final slot = int.tryParse(photoId.split('-').last) ?? 0;
+  return switch (slot) {
+    1 => 'brandLabel',
+    2 => 'careLabel',
+    3 => 'sizeLabel',
+    4 => 'careLabel',
+    _ => 'front',
   };
 }
 
@@ -299,11 +583,25 @@ Map<String, Object?> _unknown() => const <String, Object?>{
   'candidates': <Object?>[],
 };
 
-Map<String, Object?> _observed(String value) => <String, Object?>{
+Map<String, Object?> _observed(String value, [String photoId = 'photo-0']) =>
+    <String, Object?>{
+      'value': value,
+      'confidence': 0.95,
+      'status': 'observed',
+      'evidence_photo_ids': <String>[photoId],
+      'raw_text': value,
+      'candidates': const <Object?>[],
+    };
+
+Map<String, Object?> _inferred(
+  String value,
+  String photoId,
+  double confidence,
+) => <String, Object?>{
   'value': value,
-  'confidence': 0.95,
-  'status': 'observed',
-  'evidence_photo_ids': const <String>['photo-0'],
+  'confidence': confidence,
+  'status': 'inferred',
+  'evidence_photo_ids': <String>[photoId],
   'raw_text': value,
   'candidates': const <Object?>[],
 };

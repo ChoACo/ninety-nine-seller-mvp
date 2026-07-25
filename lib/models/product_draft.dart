@@ -4,6 +4,7 @@ import 'bunjang_clothing_size_rules.dart';
 enum PricingSource {
   legacySearch,
   marketV2,
+  bunjangAnchor,
   fallback,
   priceTable,
   manual,
@@ -117,7 +118,7 @@ class ProductDraft {
 
   bool get hasAcceptedBunjangPrice =>
       price >= 3000 &&
-      (pricingSource == PricingSource.marketV2 || manualApproved);
+      (pricingSource == PricingSource.bunjangAnchor || manualApproved);
 
   bool get isExportReady {
     if (reanalysisPending) return false;
@@ -173,7 +174,9 @@ class ProductDraft {
         return reviewReason.trim();
       }
       if (price < 3000) return '가격을 3,000원 이상 입력해 주세요.';
-      if (!hasAcceptedBunjangPrice) return '검증된 시세 가격 또는 수동 승인이 필요합니다.';
+      if (!hasAcceptedBunjangPrice) {
+        return '번장 기준 가격 또는 수동 승인이 필요합니다.';
+      }
       return '';
     }
     if (hasAcceptedManualPrice) return '';

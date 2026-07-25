@@ -41,9 +41,7 @@ class _OpenAiCredentialPanel extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      configured
-                          ? 'OpenAI API 키가 이 PC에 등록되어 있습니다.'
-                          : '상품 분석을 위해 이 PC의 OpenAI API 키를 등록해 주세요.',
+                      'OpenAI API 키 등록 상태: ${configured ? '등록됨' : '미등록'}',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -51,11 +49,6 @@ class _OpenAiCredentialPanel extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               if (configured) ...[
-                Text(
-                  '저장된 키: ${metadata.maskedLabel}'
-                  '${metadata.changedAt == null ? '' : ' · 변경 ${metadata.changedAt}'}',
-                  style: const TextStyle(fontSize: 12),
-                ),
                 if (metadata.connectionMessage != null)
                   Text(
                     '연결 확인: ${metadata.connectionSucceeded == true ? '성공' : '실패'}'

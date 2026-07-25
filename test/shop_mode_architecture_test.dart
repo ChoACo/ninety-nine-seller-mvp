@@ -43,7 +43,7 @@ void main() {
     expect(restored.manualApproved, isTrue);
   });
 
-  test('market V2 and manual approval are the accepted price paths', () {
+  test('each shop mode accepts only its intended automatic price path', () {
     final legacy = _draft(
       shopMode: ShopMode.myShop,
       pricingSource: PricingSource.marketV2,
@@ -52,17 +52,45 @@ void main() {
       marketHigh: 9000,
       marketEvidence: '실제 검색 가격 3건',
     );
-    final v3 = _draft(
+    final bunjangAnchor = _draft(
+      shopMode: ShopMode.bunjang,
+      pricingSource: PricingSource.bunjangAnchor,
+      price: 3000,
+    );
+    final manualBunjang = _draft(
       shopMode: ShopMode.bunjang,
       pricingSource: PricingSource.manual,
       manualApproved: false,
     );
 
     expect(legacy.isExportReady, isTrue);
-    expect(v3.isExportReady, isFalse);
+    expect(bunjangAnchor.hasAcceptedBunjangPrice, isTrue);
+    expect(bunjangAnchor.isExportReady, isTrue);
+    expect(manualBunjang.isExportReady, isFalse);
 
-    v3.manualApproved = true;
-    expect(v3.isExportReady, isTrue);
+    manualBunjang.manualApproved = true;
+    expect(manualBunjang.isExportReady, isTrue);
+  });
+
+  test('bunjang anchor remains isolated after a DB round trip', () {
+    final bunjang = _draft(
+      shopMode: ShopMode.bunjang,
+      pricingSource: PricingSource.bunjangAnchor,
+      price: 3000,
+    );
+    final general = _draft(
+      shopMode: ShopMode.myShop,
+      pricingSource: PricingSource.bunjangAnchor,
+      price: 3000,
+    );
+
+    final restoredBunjang = ProductDraft.fromDb(bunjang.toDb());
+    final restoredGeneral = ProductDraft.fromDb(general.toDb());
+
+    expect(restoredBunjang.pricingSource, PricingSource.bunjangAnchor);
+    expect(restoredBunjang.isExportReady, isTrue);
+    expect(restoredGeneral.hasVerifiedSearchPrice, isFalse);
+    expect(restoredGeneral.isExportReady, isFalse);
   });
 
   test('fallback prices remain review-only without verified evidence', () {
@@ -133,6 +161,7 @@ ProductDraft _draft({
   required ShopMode shopMode,
   required PricingSource pricingSource,
   bool manualApproved = false,
+  int price = 8000,
   int marketLow = 0,
   int marketTypical = 0,
   int marketHigh = 0,
@@ -156,7 +185,7 @@ ProductDraft _draft({
     modelNo: 'TEST',
     madeIn: '확인',
     estimatedYear: '확인',
-    price: 8000,
+    price: price,
     title: '테스트 자켓',
     description: '테스트 본문',
     tags: const ['테스트'],

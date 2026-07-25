@@ -432,7 +432,7 @@ ProductDraft _draft({
     reanalysisPending: reanalysisPending,
     shopMode: shopMode,
     pricingSource: shopMode == ShopMode.bunjang
-        ? PricingSource.priceTable
+        ? PricingSource.bunjangAnchor
         : PricingSource.legacySearch,
   );
 }

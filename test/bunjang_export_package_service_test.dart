@@ -327,7 +327,7 @@ ProductDraft _draft({required String id, required List<String> imagePaths}) {
     description: '테스트용 상품 설명입니다.',
     tags: const ['테스트브랜드', '빈티지셔츠'],
     shopMode: ShopMode.bunjang,
-    pricingSource: PricingSource.marketV2,
+    pricingSource: PricingSource.bunjangAnchor,
   );
 }
 

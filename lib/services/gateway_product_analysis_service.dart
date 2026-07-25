@@ -5,10 +5,12 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../catalog/bunjang_category_metadata.dart';
 import '../config/shop_mode.dart';
 import '../models/product_draft.dart';
 import '../models/product_repository.dart';
 import '../models/workflow_models.dart';
+import '../pricing_bunjang/bunjang_anchor_pricing_engine.dart';
 import '../pricing_v2/pricing_models.dart';
 import 'gateway_image_preprocessor.dart';
 import 'gateway_product_draft_builder.dart';
@@ -34,6 +36,7 @@ class GatewayProductAnalysisService {
     ManagedMediaService? managedMediaService,
     GatewayImagePreprocessor? imagePreprocessor,
     GatewayProductDraftBuilder? draftBuilder,
+    BunjangAnchorPricingEngine? bunjangPricingEngine,
     DateTime Function()? clock,
   }) : _gatewayFactory =
            gatewayFactory ?? (() => DirectOpenAiClient.fromCredentialStore()),
@@ -41,12 +44,15 @@ class GatewayProductAnalysisService {
            managedMediaService ?? const ManagedMediaService(),
        _imagePreprocessor = imagePreprocessor ?? GatewayImagePreprocessor(),
        _draftBuilder = draftBuilder ?? const GatewayProductDraftBuilder(),
+       _bunjangPricingEngine =
+           bunjangPricingEngine ?? const BunjangAnchorPricingEngine(),
        _clock = clock ?? DateTime.now;
 
   final SellerAnalysisGatewayFactory _gatewayFactory;
   final ManagedMediaService _managedMediaService;
   final GatewayImagePreprocessor _imagePreprocessor;
   final GatewayProductDraftBuilder _draftBuilder;
+  final BunjangAnchorPricingEngine _bunjangPricingEngine;
   final DateTime Function() _clock;
 
   Future<List<ProductDraft>> analyze(
@@ -115,8 +121,62 @@ class GatewayProductAnalysisService {
           .toList(growable: false);
       if (existing.length == 1 && existing.single.shopMode == shopMode) {
         final existingProduct = existing.single;
+        if (shopMode == ShopMode.bunjang &&
+            existingProduct.pricingSource != PricingSource.bunjangAnchor) {
+          final storedRecognition = await _loadStoredRecognition(
+            store,
+            workItemId: workItemId,
+          );
+          if (storedRecognition != null) {
+            final storedCategory = storedRecognition.evidence.categoryId;
+            final recoveredCategoryId =
+                storedCategory.confidence >=
+                    BunjangCategoryMetadataCatalog.minimumAutomaticConfidence
+                ? BunjangCategoryMetadataCatalog.reconcileWithRecognizedItem(
+                    categoryId: storedCategory.value ?? '',
+                    itemType: storedRecognition.evidence.itemType.value,
+                    categoryLabel:
+                        storedRecognition.evidence.categoryLabel.value,
+                  )
+                : null;
+            final recoveredCategory = recoveredCategoryId == null
+                ? null
+                : BunjangCategoryMetadataCatalog.byCategoryId(
+                    recoveredCategoryId,
+                  );
+            if (recoveredCategory != null) {
+              existingProduct
+                ..categorySmall = recoveredCategory.categoryId
+                ..categoryLarge = recoveredCategory.displayPath;
+            }
+            _applyBunjangAnchorResult(
+              existingProduct,
+              _bunjangPricingEngine.evaluateDraft(
+                existingProduct,
+                highRisk:
+                    storedRecognition.evidence.authenticityConcern.value ==
+                    true,
+              ),
+            );
+            await store.save(existingProduct);
+            await _finalizeSuccessfulAnalysis(
+              repository: store,
+              workItemId: workItemId,
+              batchId: batchId,
+              existingBatch: existingBatch,
+              shopMode: shopMode,
+              saleProfile: saleProfile,
+              sourceFiles: sourceFiles,
+              draft: existingProduct,
+              recognition: storedRecognition,
+              createdAt: now,
+            );
+            return <ProductDraft>[existingProduct];
+          }
+        }
         final marketJob = await store.getAnalysisJob('market_$suffix');
-        if (gateway is SellerMarketGateway &&
+        if (shopMode != ShopMode.bunjang &&
+            gateway is SellerMarketGateway &&
             (marketJob == null ||
                 const <WorkItemStatus>{
                   WorkItemStatus.queued,
@@ -342,6 +402,16 @@ class GatewayProductAnalysisService {
         recognition: result.recognition,
         photoQuality: result.photoQuality,
       );
+      if (shopMode == ShopMode.bunjang) {
+        _applyBunjangAnchorResult(
+          draft,
+          _bunjangPricingEngine.evaluateDraft(
+            draft,
+            highRisk:
+                result.recognition.evidence.authenticityConcern.value == true,
+          ),
+        );
+      }
       if (persistNewProduct) {
         await store.save(draft);
         await store.linkWorkItemProduct(
@@ -350,7 +420,7 @@ class GatewayProductAnalysisService {
           updatedAt: _clock().toUtc(),
         );
       }
-      if (gateway is SellerMarketGateway) {
+      if (shopMode != ShopMode.bunjang && gateway is SellerMarketGateway) {
         await _runMarketStage(
           repository: store,
           gateway: gateway as SellerMarketGateway,
@@ -790,6 +860,69 @@ void _applyMarketResult(ProductDraft draft, SellerMarketPricingResult result) {
   draft
     ..reviewReason = reviewLines.toSet().join('\n')
     ..reviewRequired = draft.reviewReason.isNotEmpty;
+}
+
+void _applyBunjangAnchorResult(
+  ProductDraft draft,
+  BunjangAnchorPriceDecision decision,
+) {
+  final reviewLines = draft.reviewReason
+      .split('\n')
+      .map((line) => line.trim())
+      .where(
+        (line) =>
+            line.isNotEmpty &&
+            !line.startsWith('시세 검색') &&
+            !line.contains('검증된 시세') &&
+            !line.contains('번장 기준 가격'),
+      )
+      .toList();
+  final band = decision.band;
+  final recommendedPrice = decision.recommendedPriceKrw;
+
+  if (decision.isRecommended && band != null && recommendedPrice != null) {
+    final brandPolicy = decision.brandPolicy;
+    draft
+      ..price = recommendedPrice
+      ..marketLow = band.lowKrw
+      ..marketTypical = recommendedPrice
+      ..marketHigh = band.highKrw
+      ..marketConfidence = brandPolicy == null ? 85 : 95
+      ..marketEvidence =
+          '번장 단일 기준 ${BunjangAnchorPricingEngine.policyVersion} · '
+          '${decision.group!.name} ${band.lowKrw}-${band.highKrw}원 · '
+          '상태 ${decision.conditionScore}점 x${decision.conditionFactor!.toStringAsFixed(2)} · '
+          '브랜드 x${decision.brandFactor.toStringAsFixed(2)}'
+          '${brandPolicy == null ? '' : ' (${brandPolicy.canonicalBrand}, 집계 ${brandPolicy.sampleCount}건)'}'
+      ..seasonDiscountPercent = 0
+      ..pricingSource = PricingSource.bunjangAnchor
+      ..manualApproved = false;
+  } else {
+    final reason = switch (decision.deferralReason) {
+      BunjangAnchorDeferralReason.highRisk =>
+        'AUTO_DEFERRED: 실제 정품 우려가 확인되어 번장 기준 가격을 자동 편성하지 않습니다.',
+      BunjangAnchorDeferralReason.unconfirmedCategory =>
+        'AUTO_DEFERRED: 확정된 번장 세부 카테고리가 없어 기준 가격을 편성하지 못했습니다.',
+      BunjangAnchorDeferralReason.unsupportedCondition =>
+        'AUTO_DEFERRED: 상품 상태를 확인할 수 없어 번장 기준 가격을 편성하지 못했습니다.',
+      null => 'AUTO_DEFERRED: 번장 기준 가격을 편성하지 못했습니다.',
+    };
+    reviewLines.add(reason);
+    draft
+      ..price = 0
+      ..marketLow = band?.lowKrw ?? 0
+      ..marketTypical = 0
+      ..marketHigh = band?.highKrw ?? 0
+      ..marketConfidence = 0
+      ..marketEvidence =
+          '번장 기준 가격 보류 (${decision.deferralReason?.name ?? 'unknown'})'
+      ..seasonDiscountPercent = 0
+      ..pricingSource = PricingSource.unknown
+      ..manualApproved = false;
+  }
+  draft
+    ..reviewReason = reviewLines.toSet().join('\n')
+    ..reviewRequired = reviewLines.isNotEmpty;
 }
 
 Future<String> _sourceFingerprint(List<File> files) async {

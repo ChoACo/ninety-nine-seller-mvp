@@ -103,6 +103,54 @@ void main() {
     expect(find.text('수동 승인 가격 · 8,000원'), findsOneWidget);
   });
 
+  testWidgets('bunjang anchor tile labels its approved standalone price', (
+    tester,
+  ) async {
+    final product = _draft(
+      shopMode: ShopMode.bunjang,
+      reviewRequired: false,
+      price: 3000,
+      pricingSource: PricingSource.bunjangAnchor,
+    );
+
+    await tester.pumpWidget(_tile(product));
+
+    expect(find.text('번장 단일 기준 가격 · 3,000원'), findsOneWidget);
+    expect(find.textContaining('등록 보류'), findsNothing);
+    expect(find.byTooltip('분석 필요로 보류'), findsOneWidget);
+  });
+
+  testWidgets('bunjang anchor tile keeps review and minimum-price gates', (
+    tester,
+  ) async {
+    final reviewProduct = _draft(
+      shopMode: ShopMode.bunjang,
+      reviewRequired: true,
+      price: 3000,
+      pricingSource: PricingSource.bunjangAnchor,
+    );
+
+    await tester.pumpWidget(_tile(reviewProduct, showReviewReason: true));
+
+    expect(find.text('번장 단일 기준 가격 · 3,000원'), findsOneWidget);
+    expect(find.textContaining('등록 보류'), findsOneWidget);
+    expect(find.byTooltip('등록 가능으로 이동'), findsOneWidget);
+
+    final belowMinimum = _draft(
+      shopMode: ShopMode.bunjang,
+      reviewRequired: false,
+      price: 2999,
+      pricingSource: PricingSource.bunjangAnchor,
+    );
+
+    await tester.pumpWidget(_tile(belowMinimum, showReviewReason: true));
+    await tester.pump();
+
+    expect(find.textContaining('번장 단일 기준 가격'), findsNothing);
+    expect(find.textContaining('등록 보류'), findsOneWidget);
+    expect(find.text('가격을 3,000원 이상 입력해 주세요.'), findsOneWidget);
+  });
+
   testWidgets('manual hold immediately moves a ready product to review', (
     tester,
   ) async {
@@ -178,9 +226,26 @@ void main() {
   }
 }
 
+Widget _tile(ProductDraft product, {bool showReviewReason = false}) =>
+    MaterialApp(
+      home: Scaffold(
+        body: SavedProductTile(
+          product: product,
+          selected: false,
+          showReviewReason: showReviewReason,
+          statusChangePending: false,
+          onToggleReviewRequired: (_) async {},
+          onEdit: (_) {},
+          onDelete: (_) async {},
+        ),
+      ),
+    );
+
 ProductDraft _draft({
   ShopMode shopMode = ShopMode.myShop,
   required bool reviewRequired,
+  int price = 8000,
+  PricingSource pricingSource = PricingSource.marketV2,
 }) {
   return ProductDraft(
     id: 'test-${shopMode.name}',
@@ -200,7 +265,7 @@ ProductDraft _draft({
     modelNo: 'TEST',
     madeIn: '확인',
     estimatedYear: '확인',
-    price: 8000,
+    price: price,
     title: '테스트 자켓',
     description: '테스트 본문',
     tags: const ['테스트'],
@@ -212,7 +277,7 @@ ProductDraft _draft({
     reviewRequired: reviewRequired,
     reviewReason: reviewRequired ? '추가 확인 필요' : '',
     shopMode: shopMode,
-    pricingSource: PricingSource.marketV2,
+    pricingSource: pricingSource,
     manualApproved: false,
   );
 }

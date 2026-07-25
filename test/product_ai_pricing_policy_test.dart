@@ -22,16 +22,69 @@ void main() {
       expect(legacy.isExportReady, isFalse);
     });
 
-    test('사용자가 명시적으로 승인한 양수 가격은 등록할 수 있다', () {
-      final draft = _draft(PricingSource.manual)..manualApproved = true;
+    test('번장 기준가는 3,000원 이상이고 검수 사유가 없을 때 자동 승인한다', () {
+      final approved = _draft(
+        PricingSource.bunjangAnchor,
+        shopMode: ShopMode.bunjang,
+        price: 3000,
+      );
+      final belowMinimum = _draft(
+        PricingSource.bunjangAnchor,
+        shopMode: ShopMode.bunjang,
+        price: 2999,
+      );
+      final reviewRequired = _draft(
+        PricingSource.bunjangAnchor,
+        shopMode: ShopMode.bunjang,
+        price: 3000,
+        reviewRequired: true,
+      );
 
-      expect(draft.hasAcceptedManualPrice, isTrue);
-      expect(draft.isExportReady, isTrue);
+      expect(approved.hasAcceptedBunjangPrice, isTrue);
+      expect(approved.isExportReady, isTrue);
+      expect(approved.priceFailureMessage, isEmpty);
+      expect(belowMinimum.hasAcceptedBunjangPrice, isFalse);
+      expect(belowMinimum.isExportReady, isFalse);
+      expect(reviewRequired.hasAcceptedBunjangPrice, isTrue);
+      expect(reviewRequired.isExportReady, isFalse);
+    });
+
+    test('번장 기준가는 일반 모드의 검증 시세를 대체하지 않는다', () {
+      final draft = _draft(
+        PricingSource.bunjangAnchor,
+        shopMode: ShopMode.myShop,
+      );
+
+      expect(draft.hasVerifiedSearchPrice, isFalse);
+      expect(draft.hasAcceptedFallbackPrice, isFalse);
+      expect(draft.isExportReady, isFalse);
+    });
+
+    test('사용자 수동 승인은 일반·번장 모드에서 기존 경로를 유지한다', () {
+      final general = _draft(PricingSource.manual, manualApproved: true);
+      final bunjang = _draft(
+        PricingSource.manual,
+        shopMode: ShopMode.bunjang,
+        price: 3000,
+        manualApproved: true,
+      );
+
+      expect(general.hasAcceptedManualPrice, isTrue);
+      expect(general.isExportReady, isTrue);
+      expect(bunjang.hasAcceptedManualPrice, isTrue);
+      expect(bunjang.hasAcceptedBunjangPrice, isTrue);
+      expect(bunjang.isExportReady, isTrue);
     });
   });
 }
 
-ProductDraft _draft(PricingSource source) => ProductDraft(
+ProductDraft _draft(
+  PricingSource source, {
+  ShopMode shopMode = ShopMode.myShop,
+  int price = 19900,
+  bool reviewRequired = false,
+  bool manualApproved = false,
+}) => ProductDraft(
   id: 'price-policy',
   imagePaths: const ['front.jpg'],
   brand: 'Nike',
@@ -49,7 +102,7 @@ ProductDraft _draft(PricingSource source) => ProductDraft(
   modelNo: '',
   madeIn: '',
   estimatedYear: '',
-  price: 19900,
+  price: price,
   title: '[M] Nike 후드티',
   description: 'Nike 후드티',
   tags: const ['Nike', '후드티'],
@@ -57,7 +110,8 @@ ProductDraft _draft(PricingSource source) => ProductDraft(
   marketTypical: 20000,
   marketHigh: 24000,
   marketEvidence: '검증된 URL 3건',
-  reviewRequired: false,
-  shopMode: ShopMode.myShop,
+  reviewRequired: reviewRequired,
+  shopMode: shopMode,
   pricingSource: source,
+  manualApproved: manualApproved,
 );

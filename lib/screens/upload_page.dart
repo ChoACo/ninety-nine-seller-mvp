@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../models/photo_workflow_rules.dart';
 import '../models/workflow_models.dart';
 import '../config/sale_profile_storage.dart';
+import '../config/shop_mode.dart';
 import '../widgets/cached_thumbnail_image.dart';
 
 part 'upload/widgets/upload_source_controls.part.dart';
@@ -30,6 +31,7 @@ class UploadPage extends StatelessWidget {
     required this.onPickFolder,
     required this.onPickFiles,
     required this.onAnalyze,
+    this.shopMode = ShopMode.myShop,
     this.saleProfile = SaleProfile.general,
     this.onSaleProfileChanged,
     this.recoverableItemCount = 0,
@@ -62,6 +64,7 @@ class UploadPage extends StatelessWidget {
   final VoidCallback onPickFolder;
   final VoidCallback onPickFiles;
   final VoidCallback onAnalyze;
+  final ShopMode shopMode;
   final SaleProfile saleProfile;
   final ValueChanged<SaleProfile>? onSaleProfileChanged;
   final int recoverableItemCount;
@@ -173,25 +176,30 @@ class UploadPage extends StatelessWidget {
                       runSpacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Text('가격 모드'),
-                        SegmentedButton<SaleProfile>(
-                          segments: SaleProfile.values
-                              .map(
-                                (profile) => ButtonSegment<SaleProfile>(
-                                  value: profile,
-                                  label: Text(profile.label),
-                                ),
-                              )
-                              .toList(growable: false),
-                          selected: {saleProfile},
-                          showSelectedIcon: false,
-                          onSelectionChanged: onSaleProfileChanged == null
-                              ? null
-                              : (selection) =>
-                                    onSaleProfileChanged!(selection.single),
-                        ),
                         Text(
-                          '분석과 시세 계산 전에 선택하며 마지막 값을 기억합니다.',
+                          shopMode == ShopMode.bunjang ? '번장 단일 가격' : '가격 모드',
+                        ),
+                        if (shopMode != ShopMode.bunjang)
+                          SegmentedButton<SaleProfile>(
+                            segments: SaleProfile.values
+                                .map(
+                                  (profile) => ButtonSegment<SaleProfile>(
+                                    value: profile,
+                                    label: Text(profile.label),
+                                  ),
+                                )
+                                .toList(growable: false),
+                            selected: {saleProfile},
+                            showSelectedIcon: false,
+                            onSelectionChanged: onSaleProfileChanged == null
+                                ? null
+                                : (selection) =>
+                                      onSaleProfileChanged!(selection.single),
+                          ),
+                        Text(
+                          shopMode == ShopMode.bunjang
+                              ? '확정 카테고리·상태·브랜드 기준의 하드앵커 가격 하나를 자동 편성합니다.'
+                              : '분석과 시세 계산 전에 선택하며 마지막 값을 기억합니다.',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ],

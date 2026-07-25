@@ -7,43 +7,56 @@ import 'package:ninety_nine_seller_mvp/services/direct_openai_client.dart';
 import 'package:ninety_nine_seller_mvp/services/seller_ai_gateway.dart';
 
 const _imagePath = String.fromEnvironment('NINETY_NINE_SMOKE_IMAGE');
+const _imagePaths = String.fromEnvironment('NINETY_NINE_SMOKE_IMAGES');
 const _skipMarket = bool.fromEnvironment('NINETY_NINE_SMOKE_SKIP_MARKET');
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = _LiveHttpOverrides();
+
   test(
     'live direct OpenAI recognition and market smoke test',
     () async {
-      expect(
-        _imagePath,
-        isNotEmpty,
-        reason: 'NINETY_NINE_SMOKE_IMAGE dart define이 필요합니다.',
-      );
-      final image = File(_imagePath);
-      expect(await image.exists(), isTrue, reason: '검수 사진을 찾을 수 없습니다.');
-      expect(
-        await image.length(),
-        lessThanOrEqualTo(614400),
-        reason: 'AI 검수 사진은 600KiB 이하여야 합니다.',
-      );
+      final images = (_imagePaths.trim().isNotEmpty ? _imagePaths : _imagePath)
+          .split(';')
+          .map((path) => path.trim())
+          .where((path) => path.isNotEmpty)
+          .map(File.new)
+          .toList(growable: false);
+      expect(images, isNotEmpty, reason: 'AI 검수 사진 dart define이 필요합니다.');
+      expect(images.length, lessThanOrEqualTo(8));
+      for (final image in images) {
+        expect(await image.exists(), isTrue, reason: '검수 사진을 찾을 수 없습니다.');
+        expect(
+          await image.length(),
+          lessThanOrEqualTo(614400),
+          reason: 'AI 검수 사진은 장당 600KiB 이하여야 합니다.',
+        );
+      }
 
       final client = await DirectOpenAiClient.fromCredentialStore();
       final session = await client.createAnalysisSession(
         workItemId: 'live-smoke-${DateTime.now().millisecondsSinceEpoch}',
-        photoCount: 1,
+        photoCount: images.length,
       );
-      await client.uploadAnalysisImage(
-        sessionId: session['sessionId']! as String,
-        slot: 0,
-        file: image,
-      );
+      for (var index = 0; index < images.length; index++) {
+        await client.uploadAnalysisImage(
+          sessionId: session['sessionId']! as String,
+          slot: index,
+          file: images[index],
+        );
+      }
       late final Map<String, Object?> recognition;
+      final recognitionWatch = Stopwatch()..start();
       try {
         recognition = await client.runAnalysis(
           sessionId: session['sessionId']! as String,
           idempotencyKey: 'live-smoke-recognition',
         );
       } on SellerAiGatewayException catch (error) {
-        throw StateError('${error.code}: ${error.cause ?? error.messageKo}');
+        throw StateError('${error.code}: ${error.messageKo}');
+      } finally {
+        recognitionWatch.stop();
       }
       final recognitionResult = Map<String, Object?>.from(
         recognition['result']! as Map,
@@ -52,6 +65,9 @@ void main() {
         recognitionResult['evidence']! as Map,
       );
       final fields = Map<String, Object?>.from(evidence['fields']! as Map);
+      final review = recognitionResult['review'] is Map
+          ? Map<String, Object?>.from(recognitionResult['review']! as Map)
+          : const <String, Object?>{};
       final facts = <String, Object?>{
         'brand': _fieldValue(fields, 'brand'),
         'model_number': _fieldValue(fields, 'model_number'),
@@ -66,7 +82,10 @@ void main() {
         print(
           'LIVE_RECOGNITION_OK brand=${facts['brand'] ?? 'unknown'} '
           'item=${facts['item_type'] ?? 'unknown'} '
-          'category=${facts['category_label'] ?? 'unknown'}',
+          'category=${facts['category_label'] ?? 'unknown'} '
+          'photos=${images.length} review=${review['performed'] ?? false} '
+          'review_fields=${review['fields'] ?? const <Object?>[]} '
+          'elapsed_ms=${recognitionWatch.elapsedMilliseconds}',
         );
         return;
       }
@@ -92,6 +111,8 @@ void main() {
     timeout: const Timeout(Duration(minutes: 5)),
   );
 }
+
+final class _LiveHttpOverrides extends HttpOverrides {}
 
 Object? _fieldValue(Map<String, Object?> fields, String name) {
   final field = fields[name];

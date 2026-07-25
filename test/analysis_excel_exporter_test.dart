@@ -11,7 +11,7 @@ void main() {
     final root = await Directory.systemTemp.createTemp('analysis_excel_');
     try {
       final ready = _product('ready', reviewRequired: false)
-        ..pricingSource = PricingSource.marketV2
+        ..pricingSource = PricingSource.bunjangAnchor
         ..price = 15000
         ..marketLow = 10000
         ..marketTypical = 15000
