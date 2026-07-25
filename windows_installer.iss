@@ -36,10 +36,6 @@ VersionInfoProductVersion={#MyAppVersion}
 VersionInfoProductName={#MyAppName}
 VersionInfoCompany={#MyAppPublisher}
 SetupLogging=yes
-#ifdef MySignTool
-SignTool={#MySignTool}
-SignedUninstaller=yes
-#endif
 
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"

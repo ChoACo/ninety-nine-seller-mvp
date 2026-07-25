@@ -39,7 +39,21 @@ function Write-Utf8JsonFile {
 function Get-DropboxAccessToken {
     param([Parameter(Mandatory = $true)]$Config)
 
-    $refreshToken = ConvertFrom-ProtectedText -ProtectedText $Config.refreshTokenProtected
+    $refreshToken = if (
+        $Config.PSObject.Properties.Name -contains 'refreshToken' -and
+        -not [string]::IsNullOrWhiteSpace([string]$Config.refreshToken)
+    ) {
+        [string]$Config.refreshToken
+    }
+    elseif (
+        $Config.PSObject.Properties.Name -contains 'refreshTokenProtected' -and
+        -not [string]::IsNullOrWhiteSpace([string]$Config.refreshTokenProtected)
+    ) {
+        ConvertFrom-ProtectedText -ProtectedText ([string]$Config.refreshTokenProtected)
+    }
+    else {
+        throw 'Dropbox refresh token이 설정되지 않았습니다.'
+    }
     try {
         $tokenBody = @{
             grant_type = 'refresh_token'

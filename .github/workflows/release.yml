@@ -1,0 +1,83 @@
+name: Build and publish Windows update
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RELEASE_VERSION: "0.2.0"
+      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+      DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+      DROPBOX_ROOT: ${{ secrets.DROPBOX_ROOT }}
+      UPDATE_MANIFEST_URL: ${{ secrets.UPDATE_MANIFEST_URL }}
+      UPDATE_SIGNING_KEY_ID: ${{ secrets.UPDATE_SIGNING_KEY_ID }}
+      UPDATE_SIGNING_PUBLIC_KEY: ${{ secrets.UPDATE_SIGNING_PUBLIC_KEY }}
+      UPDATE_SIGNING_PRIVATE_KEY_JSON: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_JSON }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.44.5"
+          cache: true
+
+      - name: Install Inno Setup
+        shell: powershell
+        run: choco install innosetup --no-progress -y
+
+      - name: Write temporary update signing key
+        shell: powershell
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP 'ninety-nine-update-private.json'
+          [IO.File]::WriteAllText(
+            $keyPath,
+            $env:UPDATE_SIGNING_PRIVATE_KEY_JSON,
+            [Text.UTF8Encoding]::new($false)
+          )
+          "UPDATE_PRIVATE_KEY_PATH=$keyPath" >> $env:GITHUB_ENV
+
+      - name: Build, test, and publish
+        shell: powershell
+        run: |
+          $notes = (git log -1 --pretty=%s).Trim()
+          .\release.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -Build ([int]$env:GITHUB_RUN_NUMBER) `
+            -ReleaseNotes $notes `
+            -ManifestUrl $env:UPDATE_MANIFEST_URL `
+            -UpdateKeyId $env:UPDATE_SIGNING_KEY_ID `
+            -UpdatePublicKey $env:UPDATE_SIGNING_PUBLIC_KEY `
+            -UpdatePrivateKeyPath $env:UPDATE_PRIVATE_KEY_PATH `
+            -DropboxAppKey $env:DROPBOX_APP_KEY `
+            -DropboxRefreshToken $env:DROPBOX_REFRESH_TOKEN `
+            -DropboxRoot $env:DROPBOX_ROOT
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NinetyNineSellerSetup-${{ github.run_number }}
+          path: |
+            dist/installer/NinetyNineSellerSetup.exe
+            dist/installer/NinetyNineSellerSetup.sha256
+            dist/installer/latest.json
+          if-no-files-found: error
+          retention-days: 30

@@ -69,8 +69,7 @@ class AppUpdateManifest {
     required this.releaseNotes,
     required this.mandatory,
     required this.publishedAt,
-    required this.authenticodePublisher,
-    required this.authenticodeCertificateSha256,
+    required this.commitSha,
   });
 
   factory AppUpdateManifest.fromJson(Map<String, Object?> json) {
@@ -107,16 +106,9 @@ class AppUpdateManifest {
             .join('\n'),
       _ => '',
     };
-    final authenticodePublisher = _requiredString(
-      json,
-      'authenticodePublisher',
-    );
-    final authenticodeCertificateSha256 = _requiredString(
-      json,
-      'authenticodeCertificateSha256',
-    ).toUpperCase();
-    if (!RegExp(r'^[0-9A-F]{64}$').hasMatch(authenticodeCertificateSha256)) {
-      throw const FormatException('Authenticode 인증서 SHA-256 값이 올바르지 않습니다.');
+    final commitSha = _requiredString(json, 'commitSha').toLowerCase();
+    if (!RegExp(r'^[0-9a-f]{7,40}$').hasMatch(commitSha)) {
+      throw const FormatException('업데이트 커밋 SHA 값이 올바르지 않습니다.');
     }
     return AppUpdateManifest(
       version: AppVersion.parse(versionName, build: build),
@@ -126,8 +118,7 @@ class AppUpdateManifest {
       releaseNotes: releaseNotes,
       mandatory: json['mandatory'] == true,
       publishedAt: publishedAt,
-      authenticodePublisher: authenticodePublisher,
-      authenticodeCertificateSha256: authenticodeCertificateSha256,
+      commitSha: commitSha,
     );
   }
 
@@ -138,8 +129,7 @@ class AppUpdateManifest {
   final String releaseNotes;
   final bool mandatory;
   final DateTime publishedAt;
-  final String authenticodePublisher;
-  final String authenticodeCertificateSha256;
+  final String commitSha;
 
   static int _requiredInt(Map<String, Object?> json, String key) {
     final value = json[key];
@@ -519,8 +509,6 @@ $ProgressPreference = 'Continue'
 $downloadUrl = '__DOWNLOAD_URL__'
 $expectedHash = '__EXPECTED_HASH__'
 $expectedSize = __EXPECTED_SIZE__
-$expectedPublisher = '__EXPECTED_PUBLISHER__'
-$expectedCertificateSha256 = '__EXPECTED_CERTIFICATE_SHA256__'
 $currentProcessId = __CURRENT_PROCESS_ID__
 $currentExecutablePath = '__CURRENT_EXECUTABLE_PATH__'
 $workDirectory = '__WORK_DIRECTORY__'
@@ -552,26 +540,6 @@ try {
     $actualHash = (Get-FileHash -LiteralPath $partialInstallerPath -Algorithm SHA256).Hash.ToUpperInvariant()
     if ($actualHash -ne $expectedHash) {
         throw '업데이트 파일 무결성 검증에 실패했습니다.'
-    }
-
-    $authenticode = Get-AuthenticodeSignature -LiteralPath $partialInstallerPath
-    if ($null -eq $authenticode.SignerCertificate -or $authenticode.Status -ne 'Valid') {
-        throw "설치 파일의 코드 서명이 유효하지 않습니다. status=$($authenticode.Status)"
-    }
-    $actualPublisher = $authenticode.SignerCertificate.Subject
-    if ($actualPublisher -ne $expectedPublisher) {
-        throw "설치 파일 게시자가 일치하지 않습니다. actual=$actualPublisher"
-    }
-    $certificateHasher = [Security.Cryptography.SHA256]::Create()
-    try {
-        $certificateHashBytes = $certificateHasher.ComputeHash($authenticode.SignerCertificate.RawData)
-        $actualCertificateSha256 = ([BitConverter]::ToString($certificateHashBytes)).Replace('-', '').ToUpperInvariant()
-    }
-    finally {
-        $certificateHasher.Dispose()
-    }
-    if ($actualCertificateSha256 -ne $expectedCertificateSha256) {
-        throw '설치 파일의 코드 서명 인증서가 신뢰된 릴리스 인증서와 다릅니다.'
     }
 
     Move-Item -LiteralPath $partialInstallerPath -Destination $installerPath -Force
@@ -637,14 +605,6 @@ exit 0
         )
         .replaceAll('__EXPECTED_HASH__', manifest.installerSha256)
         .replaceAll('__EXPECTED_SIZE__', manifest.installerSize.toString())
-        .replaceAll(
-          '__EXPECTED_PUBLISHER__',
-          _powerShellLiteral(manifest.authenticodePublisher),
-        )
-        .replaceAll(
-          '__EXPECTED_CERTIFICATE_SHA256__',
-          manifest.authenticodeCertificateSha256,
-        )
         .replaceAll('__CURRENT_PROCESS_ID__', currentProcessId.toString())
         .replaceAll(
           '__CURRENT_EXECUTABLE_PATH__',

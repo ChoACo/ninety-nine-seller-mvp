@@ -5,8 +5,6 @@ class _OpenAiCredentialPanel extends StatelessWidget {
     required this.configuredFuture,
     required this.controller,
     required this.busy,
-    required this.obscured,
-    required this.onToggleObscured,
     required this.onSave,
     required this.onDelete,
   });
@@ -14,8 +12,6 @@ class _OpenAiCredentialPanel extends StatelessWidget {
   final Future<bool> configuredFuture;
   final TextEditingController controller;
   final bool busy;
-  final bool obscured;
-  final VoidCallback onToggleObscured;
   final VoidCallback onSave;
   final VoidCallback onDelete;
 
@@ -57,7 +53,7 @@ class _OpenAiCredentialPanel extends StatelessWidget {
                     child: TextField(
                       controller: controller,
                       enabled: !busy,
-                      obscureText: obscured,
+                      obscureText: true,
                       enableSuggestions: false,
                       autocorrect: false,
                       decoration: InputDecoration(
@@ -66,13 +62,6 @@ class _OpenAiCredentialPanel extends StatelessWidget {
                             : 'OpenAI API 키',
                         hintText: 'sk-...',
                         border: const OutlineInputBorder(),
-                        suffixIcon: IconButton(
-                          tooltip: obscured ? '키 표시' : '키 숨기기',
-                          onPressed: busy ? null : onToggleObscured,
-                          icon: Icon(
-                            obscured ? Icons.visibility : Icons.visibility_off,
-                          ),
-                        ),
                       ),
                       onSubmitted: (_) {
                         if (!busy) onSave();

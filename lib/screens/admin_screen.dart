@@ -33,7 +33,6 @@ class _AdminScreenState extends State<AdminScreen> {
   late Future<bool> _credentialConfiguredFuture;
   var _busy = false;
   var _credentialBusy = false;
-  var _credentialObscured = true;
 
   @override
   void initState() {
@@ -392,9 +391,6 @@ class _AdminScreenState extends State<AdminScreen> {
             configuredFuture: _credentialConfiguredFuture,
             controller: _openAiKeyController,
             busy: _credentialBusy,
-            obscured: _credentialObscured,
-            onToggleObscured: () =>
-                setState(() => _credentialObscured = !_credentialObscured),
             onSave: _saveOpenAiCredential,
             onDelete: _deleteOpenAiCredential,
           ),

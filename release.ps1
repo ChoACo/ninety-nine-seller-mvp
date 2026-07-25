@@ -1,3 +1,4 @@
+﻿[CmdletBinding()]
 param(
     [string]$Version,
     [int]$Build = 0,
@@ -6,15 +7,36 @@ param(
     [switch]$SkipTests,
     [switch]$SkipUpload,
     [string]$ConfigPath,
+    [string]$ManifestUrl,
+    [string]$UpdateKeyId,
+    [string]$UpdatePublicKey,
+    [string]$UpdatePrivateKeyPath,
+    [string]$DropboxAppKey,
+    [string]$DropboxRefreshToken,
+    [string]$DropboxRoot,
     [switch]$PauseOnExit
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$appRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$publishScript = Join-Path $appRoot 'tool\publish_dropbox_update.ps1'
+$publishScript = Join-Path $PSScriptRoot 'tool\publish_dropbox_update.ps1'
 $forward = @{}
-foreach ($name in @('Version', 'Build', 'ReleaseNotes', 'Mandatory', 'SkipTests', 'SkipUpload', 'ConfigPath')) {
+foreach ($name in @(
+    'Version',
+    'Build',
+    'ReleaseNotes',
+    'Mandatory',
+    'SkipTests',
+    'SkipUpload',
+    'ConfigPath',
+    'ManifestUrl',
+    'UpdateKeyId',
+    'UpdatePublicKey',
+    'UpdatePrivateKeyPath',
+    'DropboxAppKey',
+    'DropboxRefreshToken',
+    'DropboxRoot'
+)) {
     if ($PSBoundParameters.ContainsKey($name)) {
         $forward[$name] = $PSBoundParameters[$name]
     }

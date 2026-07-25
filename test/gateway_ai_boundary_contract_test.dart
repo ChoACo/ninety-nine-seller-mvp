@@ -39,7 +39,7 @@ void main() {
     });
   });
 
-  test('OpenAI 키는 실제 값 없이 빌드 시에만 주입된다', () {
+  test('OpenAI 키는 실제 값 없이 Windows 사용자 저장소에서만 읽는다', () {
     final sources = <File>[];
     for (final root in <String>['lib', 'tool']) {
       sources.addAll(
@@ -63,9 +63,26 @@ void main() {
       }
     }
     expect(violations, isEmpty, reason: violations.join('\n'));
+    final credentialStore = File(
+      'lib/services/openai_credential_store.dart',
+    ).readAsStringSync();
+    expect(directClient, contains('fromCredentialStore'));
+    expect(directClient, isNot(contains('NINETY_NINE_OPENAI_KEY')));
+    expect(credentialStore, contains('ProtectedData]::Protect'));
+    expect(credentialStore, contains('DataProtectionScope]::CurrentUser'));
+  });
+
+  test('저장된 OpenAI 키는 화면에서 조회할 수 없고 교체만 가능하다', () {
+    final panel = File(
+      'lib/screens/admin/widgets/openai_credential_panel.part.dart',
+    ).readAsStringSync();
+    final admin = File('lib/screens/admin_screen.dart').readAsStringSync();
+    expect(panel, contains('obscureText: true'));
+    expect(panel, isNot(contains('Icons.visibility')));
+    expect(admin, isNot(contains('_openAiKeyController.text =')));
     expect(
-      directClient,
-      contains("String.fromEnvironment('NINETY_NINE_OPENAI_KEY')"),
+      admin,
+      contains('_credentialStore.write(_openAiKeyController.text)'),
     );
   });
 
