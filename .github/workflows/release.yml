@@ -18,7 +18,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      RELEASE_VERSION: "0.2.0"
+      RELEASE_VERSION: "0.3.0"
       DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
       DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
       DROPBOX_ROOT: ${{ secrets.DROPBOX_ROOT }}

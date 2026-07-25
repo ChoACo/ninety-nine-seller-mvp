@@ -29,10 +29,14 @@ mixin _HomeExportActions on _HomeStateBase, _HomeErrorFormatting {
         throw StateError('검증 완료 상품이 없습니다. 상품 분석 필요 목록을 먼저 확인해 주세요.');
       }
       final directory = await _resolveOutputDirectory(exportable);
+      final analysisEvidence = await _analysisEvidence(modeProducts);
       final package = await _createRecordedExport(
         batchId: '${_shopMode.name}-${const Uuid().v4().split('-').first}',
         products: exportable,
         outputRoot: directory,
+        analysisProducts: modeProducts,
+        photoRolesByProductId: analysisEvidence.$1,
+        marketUrlsByProductId: analysisEvidence.$2,
       );
       final displayPath = Platform.isAndroid
           ? await _publishExcelForPlatform(package.workbook)
@@ -74,6 +78,9 @@ mixin _HomeExportActions on _HomeStateBase, _HomeErrorFormatting {
     required String batchId,
     required List<ProductDraft> products,
     required Directory outputRoot,
+    List<ProductDraft>? analysisProducts,
+    Map<String, Map<String, String>> photoRolesByProductId = const {},
+    Map<String, List<String>> marketUrlsByProductId = const {},
   }) async {
     final now = DateTime.now().toUtc();
     final runId = 'export_${const Uuid().v4()}';
@@ -108,6 +115,9 @@ mixin _HomeExportActions on _HomeStateBase, _HomeErrorFormatting {
         batchId: batchId,
         products: products,
         outputRoot: outputRoot,
+        analysisProducts: analysisProducts,
+        photoRolesByProductId: photoRolesByProductId,
+        marketUrlsByProductId: marketUrlsByProductId,
       );
       final completedAt = DateTime.now().toUtc();
       await _repo.saveExportRun(
@@ -143,6 +153,33 @@ mixin _HomeExportActions on _HomeStateBase, _HomeErrorFormatting {
       );
       rethrow;
     }
+  }
+
+  Future<(Map<String, Map<String, String>>, Map<String, List<String>>)>
+  _analysisEvidence(List<ProductDraft> products) async {
+    final roles = <String, Map<String, String>>{};
+    final urls = <String, List<String>>{};
+    for (final product in products) {
+      final item = await _repo.getWorkItemByProductId(product.id);
+      if (item == null) continue;
+      final photos = await _repo.listWorkItemPhotos(workItemId: item.id);
+      roles[product.id] = <String, String>{
+        for (final photo in photos) photo.path: photo.role,
+      };
+      final observations = await _repo.listMarketObservations(
+        workItemId: item.id,
+      );
+      urls[product.id] = observations
+          .where(
+            (observation) =>
+                observation.citationVerified &&
+                observation.decisionStatus == 'included',
+          )
+          .map((observation) => observation.url)
+          .toSet()
+          .toList(growable: false);
+    }
+    return (roles, urls);
   }
 
   Future<void> _recreateExport(ExportRun source) async {

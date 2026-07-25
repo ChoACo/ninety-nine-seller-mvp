@@ -63,6 +63,11 @@ RecognitionEvaluationCase _caseFromJson(Object? value) {
     result: GatewayRecognitionResult.fromGatewayResponse(
       Map<String, Object?>.from(resultValue),
     ),
+    autoResolved: map['auto_resolved'] as bool?,
+    priceRecommended: map['price_recommended'] as bool?,
+    marketEvidenceSufficient: map['market_evidence_sufficient'] as bool?,
+    totalTokens: (map['total_tokens'] as num?)?.toInt(),
+    latencyMs: (map['latency_ms'] as num?)?.toInt(),
   );
 }
 

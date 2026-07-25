@@ -11,6 +11,7 @@ import '../catalog/bunjang_category_catalog.dart';
 import '../models/photo_workflow_rules.dart';
 import '../models/product_draft.dart';
 import 'bunjang_excel_exporter.dart';
+import 'analysis_excel_exporter.dart';
 
 enum ExportValidationSeverity { warning, error }
 
@@ -56,6 +57,7 @@ class BunjangExportPackage {
     required this.workbook,
     required this.manifest,
     required this.validationReport,
+    required this.analysisWorkbook,
     required this.productCount,
     required this.imageCount,
   });
@@ -64,6 +66,7 @@ class BunjangExportPackage {
   final File workbook;
   final File manifest;
   final File validationReport;
+  final File analysisWorkbook;
   final int productCount;
   final int imageCount;
 }
@@ -213,6 +216,9 @@ class BunjangExportPackageService {
     required String batchId,
     required List<ProductDraft> products,
     required Directory outputRoot,
+    List<ProductDraft>? analysisProducts,
+    Map<String, Map<String, String>> photoRolesByProductId = const {},
+    Map<String, List<String>> marketUrlsByProductId = const {},
   }) async {
     final validationIssues = await validate(products);
     final errors = validationIssues
@@ -288,6 +294,15 @@ class BunjangExportPackageService {
       if (workbookBytes.isEmpty) {
         throw StateError('생성된 엑셀 파일이 비어 있습니다.');
       }
+      const analysisWorkbookName = 'product_analysis.xlsx';
+      final analysisWorkbook = await const AnalysisExcelExporter().export(
+        products: analysisProducts ?? products,
+        outputDirectory: partialDirectory,
+        photoRolesByProductId: photoRolesByProductId,
+        marketUrlsByProductId: marketUrlsByProductId,
+        outputFileName: analysisWorkbookName,
+      );
+      final analysisWorkbookBytes = await analysisWorkbook.readAsBytes();
 
       final templateData = await rootBundle.load(templateAsset);
       final templateHash = sha256
@@ -310,6 +325,12 @@ class BunjangExportPackageService {
           'sha256': sha256.convert(workbookBytes).toString(),
           'bytes': workbookBytes.length,
           'rowCount': products.length,
+        },
+        'analysisWorkbook': {
+          'fileName': analysisWorkbookName,
+          'sha256': sha256.convert(analysisWorkbookBytes).toString(),
+          'bytes': analysisWorkbookBytes.length,
+          'rowCount': (analysisProducts ?? products).length,
         },
         'products': [
           for (final product in products)
@@ -351,6 +372,7 @@ class BunjangExportPackageService {
         validationReport: File(
           p.join(renamed.path, p.basename(validationReport.path)),
         ),
+        analysisWorkbook: File(p.join(renamed.path, analysisWorkbookName)),
         productCount: products.length,
         imageCount: imageCount,
       );
