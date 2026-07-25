@@ -8,6 +8,7 @@ import 'package:ninety_nine_seller_mvp/services/seller_ai_gateway.dart';
 
 const _imagePath = String.fromEnvironment('NINETY_NINE_SMOKE_IMAGE');
 const _skipMarket = bool.fromEnvironment('NINETY_NINE_SMOKE_SKIP_MARKET');
+const _smokeApiKey = String.fromEnvironment('NINETY_NINE_OPENAI_KEY');
 
 void main() {
   test(
@@ -26,7 +27,7 @@ void main() {
         reason: 'AI 검수 사진은 600KiB 이하여야 합니다.',
       );
 
-      final client = DirectOpenAiClient.fromEnvironment();
+      final client = DirectOpenAiClient(apiKey: _smokeApiKey);
       final session = await client.createAnalysisSession(
         workItemId: 'live-smoke-${DateTime.now().millisecondsSinceEpoch}',
         photoCount: 1,
@@ -52,25 +53,25 @@ void main() {
         recognitionResult['evidence']! as Map,
       );
       final fields = Map<String, Object?>.from(evidence['fields']! as Map);
-    final facts = <String, Object?>{
+      final facts = <String, Object?>{
         'brand': _fieldValue(fields, 'brand'),
         'model_number': _fieldValue(fields, 'model_number'),
         'item_type': _fieldValue(fields, 'item_type'),
         'color': _fieldValue(fields, 'color'),
         'pattern': _fieldValue(fields, 'pattern'),
-      'category_label': _fieldValue(fields, 'category_label'),
-    };
-    if (_skipMarket) {
-      expect(evidence['schema_version'], 1);
-      // ignore: avoid_print
-      print(
-        'LIVE_RECOGNITION_OK brand=${facts['brand'] ?? 'unknown'} '
-        'item=${facts['item_type'] ?? 'unknown'} '
-        'category=${facts['category_label'] ?? 'unknown'}',
-      );
-      return;
-    }
-    final market = await client.marketQuotes(
+        'category_label': _fieldValue(fields, 'category_label'),
+      };
+      if (_skipMarket) {
+        expect(evidence['schema_version'], 1);
+        // ignore: avoid_print
+        print(
+          'LIVE_RECOGNITION_OK brand=${facts['brand'] ?? 'unknown'} '
+          'item=${facts['item_type'] ?? 'unknown'} '
+          'category=${facts['category_label'] ?? 'unknown'}',
+        );
+        return;
+      }
+      final market = await client.marketQuotes(
         idempotencyKey: 'live-smoke-market',
         facts: facts,
       );

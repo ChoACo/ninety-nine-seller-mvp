@@ -6,12 +6,14 @@ import 'package:flutter/material.dart';
 
 import '../models/product_repository.dart';
 import '../models/product_draft.dart';
+import '../services/openai_credential_store.dart';
 
 part 'admin/widgets/admin_search_field.part.dart';
 part 'admin/widgets/admin_cache_panel.part.dart';
 part 'admin/widgets/admin_backup_panel.part.dart';
 part 'admin/widgets/cache_details.part.dart';
 part 'admin/widgets/admin_message.part.dart';
+part 'admin/widgets/openai_credential_panel.part.dart';
 
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key, required this.repository});
@@ -24,21 +26,74 @@ class AdminScreen extends StatefulWidget {
 
 class _AdminScreenState extends State<AdminScreen> {
   final _searchController = TextEditingController();
+  final _openAiKeyController = TextEditingController();
+  final _credentialStore = WindowsDpapiOpenAiCredentialStore();
   late Future<List<Map<String, Object?>>> _cachesFuture;
   late Future<List<File>> _backupFilesFuture;
+  late Future<bool> _credentialConfiguredFuture;
   var _busy = false;
+  var _credentialBusy = false;
+  var _credentialObscured = true;
 
   @override
   void initState() {
     super.initState();
     _cachesFuture = widget.repository.getAllCaches();
     _backupFilesFuture = widget.repository.listBackupFiles();
+    _credentialConfiguredFuture = _credentialStore.isConfigured();
   }
 
   @override
   void dispose() {
     _searchController.dispose();
+    _openAiKeyController.dispose();
     super.dispose();
+  }
+
+  void _reloadCredentialStatus() {
+    if (!mounted) return;
+    setState(() {
+      _credentialConfiguredFuture = _credentialStore.isConfigured();
+    });
+  }
+
+  Future<void> _saveOpenAiCredential() async {
+    if (_credentialBusy) return;
+    setState(() => _credentialBusy = true);
+    try {
+      await _credentialStore.write(_openAiKeyController.text);
+      final stored = await _credentialStore.read();
+      if (stored == null) {
+        throw const OpenAiCredentialException('저장된 OpenAI 키를 확인하지 못했습니다.');
+      }
+      _openAiKeyController.clear();
+      _reloadCredentialStatus();
+      _showMessage('이 PC의 OpenAI API 키를 안전하게 저장했습니다.');
+    } on OpenAiCredentialException catch (error) {
+      _showMessage(error.message);
+    } finally {
+      if (mounted) setState(() => _credentialBusy = false);
+    }
+  }
+
+  Future<void> _deleteOpenAiCredential() async {
+    if (_credentialBusy) return;
+    final confirmed = await _confirm(
+      title: 'OpenAI 키 삭제',
+      message: '이 PC에 저장된 OpenAI API 키를 삭제할까요? 상품 분석은 새 키를 등록할 때까지 중지됩니다.',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _credentialBusy = true);
+    try {
+      await _credentialStore.delete();
+      _openAiKeyController.clear();
+      _reloadCredentialStatus();
+      _showMessage('이 PC의 OpenAI API 키를 삭제했습니다.');
+    } on OpenAiCredentialException catch (error) {
+      _showMessage(error.message);
+    } finally {
+      if (mounted) setState(() => _credentialBusy = false);
+    }
   }
 
   void _reload() {
@@ -333,6 +388,17 @@ class _AdminScreenState extends State<AdminScreen> {
       body: Column(
         children: [
           if (_busy) const LinearProgressIndicator(),
+          _OpenAiCredentialPanel(
+            configuredFuture: _credentialConfiguredFuture,
+            controller: _openAiKeyController,
+            busy: _credentialBusy,
+            obscured: _credentialObscured,
+            onToggleObscured: () =>
+                setState(() => _credentialObscured = !_credentialObscured),
+            onSave: _saveOpenAiCredential,
+            onDelete: _deleteOpenAiCredential,
+          ),
+          const Divider(height: 1),
           _AdminSearchField(
             searchController: _searchController,
             onChanged: (_) => _reload(),

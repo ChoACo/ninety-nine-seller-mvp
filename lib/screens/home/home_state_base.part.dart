@@ -7,6 +7,7 @@ abstract class _HomeStateBase extends State<HomeScreen> {
   final _repo = ProductRepository();
   final _analysisCoordinator = ShopAnalysisCoordinator();
   final _appUpdateService = const AppUpdateService();
+  final _openAiCredentialStore = WindowsDpapiOpenAiCredentialStore();
   final _exportPackageService = BunjangExportPackageService();
   final _seasonService = SeasonService();
   final _saleProfileStorage = const SaleProfileStorage();
@@ -66,6 +67,7 @@ abstract class _HomeStateBase extends State<HomeScreen> {
     _loadSeasonCache();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !Platform.isWindows) return;
+      unawaited(_ensureOpenAiCredentialConfigured());
       unawaited(_checkForUpdatesAtStartup());
       _updateCheckTimer = Timer.periodic(
         const Duration(hours: 6),
@@ -95,6 +97,8 @@ abstract class _HomeStateBase extends State<HomeScreen> {
   Future<void> _loadSeasonCache();
 
   Future<void> _checkForUpdatesAtStartup();
+
+  Future<void> _ensureOpenAiCredentialConfigured();
 
   String _seasonFailureMessage(Object error);
 }

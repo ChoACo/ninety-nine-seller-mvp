@@ -3,15 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'seller_ai_gateway.dart';
+import 'openai_credential_store.dart';
 
-/// Internal-only OpenAI client used by the Windows desktop build.
-///
-/// The key is injected only while the signed installer is built. It is not
-/// written to source control, local SQLite, logs, or an external gateway. Like
-/// any secret compiled into a desktop application, it can be extracted by a
-/// determined recipient; this is an explicitly accepted trade-off for the
-/// small, private deployment.
-const directOpenAiKey = String.fromEnvironment('NINETY_NINE_OPENAI_KEY');
 const directRecognitionModel = String.fromEnvironment(
   'NINETY_NINE_RECOGNITION_MODEL',
   defaultValue: 'gpt-5.6-sol',
@@ -60,17 +53,21 @@ final class DirectOpenAiClient
     }
   }
 
-  factory DirectOpenAiClient.fromEnvironment() {
-    if (directOpenAiKey.trim().isEmpty) {
+  static Future<DirectOpenAiClient> fromCredentialStore({
+    OpenAiCredentialStore? credentialStore,
+  }) async {
+    final store = credentialStore ?? WindowsDpapiOpenAiCredentialStore();
+    final apiKey = await store.read();
+    if (apiKey == null) {
       throw const SellerAiGatewayException(
         statusCode: 503,
         code: 'openai_key_not_configured',
-        messageKo: '이 설치 파일에 OpenAI 분석 키가 설정되지 않았습니다.',
+        messageKo: '설정에서 이 PC의 OpenAI API 키를 먼저 등록해 주세요.',
         retryable: false,
       );
     }
     return DirectOpenAiClient(
-      apiKey: directOpenAiKey,
+      apiKey: apiKey,
       recognitionReviewModel: directRecognitionReviewModel,
     );
   }

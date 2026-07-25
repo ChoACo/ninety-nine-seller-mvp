@@ -14,6 +14,39 @@ mixin _HomeSystemActions on _HomeStateBase {
   }
 
   @override
+  Future<void> _ensureOpenAiCredentialConfigured() async {
+    if (!Platform.isWindows || !mounted) return;
+    try {
+      if (await _openAiCredentialStore.isConfigured() || !mounted) return;
+      final openSettings =
+          await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('OpenAI API 키가 필요합니다'),
+              content: const Text(
+                '상품 사진 분석과 시세 검색을 사용하려면 이 PC에서 API 키를 한 번 등록해야 합니다. '
+                '키는 Windows 계정으로 암호화되며 설치 파일에는 포함되지 않습니다.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('나중에'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('설정 열기'),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+      if (openSettings && mounted) await _openAdmin();
+    } on OpenAiCredentialException catch (error) {
+      if (mounted) _showUpdateMessage(error.message);
+    }
+  }
+
+  @override
   Future<void> _checkForUpdatesAtStartup() {
     return _checkForUpdate(manual: false);
   }

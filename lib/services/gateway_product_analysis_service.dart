@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -20,12 +21,14 @@ import 'seller_ai_gateway.dart';
 import 'seller_market_pricing_workflow_service.dart';
 import 'seller_market_pricing_service.dart';
 
-typedef SellerAnalysisGatewayFactory = SellerAnalysisGateway Function();
+typedef SellerAnalysisGatewayFactory =
+    FutureOr<SellerAnalysisGateway> Function();
 
 /// Unified, durable entry point used by all shop modes.
 ///
 /// It owns local media import, stable job identity, direct OpenAI execution and
-/// safe draft creation. The key arrives only in the signed desktop build.
+/// safe draft creation. The OpenAI key is read from the current PC credential
+/// store only when an analysis starts.
 class GatewayProductAnalysisService {
   GatewayProductAnalysisService({
     SellerAnalysisGatewayFactory? gatewayFactory,
@@ -34,7 +37,7 @@ class GatewayProductAnalysisService {
     GatewayProductDraftBuilder? draftBuilder,
     DateTime Function()? clock,
   }) : _gatewayFactory =
-           gatewayFactory ?? (() => DirectOpenAiClient.fromEnvironment()),
+           gatewayFactory ?? (() => DirectOpenAiClient.fromCredentialStore()),
        _managedMediaService =
            managedMediaService ?? const ManagedMediaService(),
        _imagePreprocessor = imagePreprocessor ?? GatewayImagePreprocessor(),
@@ -78,7 +81,7 @@ class GatewayProductAnalysisService {
     final jobId = 'recognition_$suffix';
     final productId = 'product_$suffix';
     final now = _clock().toUtc();
-    final gateway = _gatewayFactory();
+    final gateway = await _gatewayFactory();
 
     final existingItem = await store.getWorkItem(workItemId);
     if (existingItem?.productId != null) {
@@ -321,7 +324,7 @@ class GatewayProductAnalysisService {
   }
 
   Future<String> testConnection() async {
-    final gateway = _gatewayFactory();
+    final gateway = await _gatewayFactory();
     if (gateway is DirectOpenAiClient) return 'OpenAI 직접 연결 준비됨';
     return '테스트 분석 연결 준비됨';
   }
