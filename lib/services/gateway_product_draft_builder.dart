@@ -40,6 +40,7 @@ class GatewayProductDraftBuilder {
     final categoryMetadata = categoryId == null
         ? null
         : BunjangCategoryMetadataCatalog.byId[categoryId];
+    final generalCategory = categoryLabel ?? itemType ?? '';
     final labelSize = _usableValue(evidence.labelSize);
     final recommendedSize = _usableValue(evidence.recommendedSize);
     final target = _usableValue(evidence.target);
@@ -53,6 +54,7 @@ class GatewayProductDraftBuilder {
     final issues = _reviewReasons(
       evidence: evidence,
       photoQuality: photoQuality,
+      shopMode: shopMode,
     );
     final title = _buildTitle([
       if (recommendedSize != null) '[$recommendedSize]',
@@ -66,8 +68,12 @@ class GatewayProductDraftBuilder {
       imagePaths: List<String>.unmodifiable(managedImagePaths),
       brand: brand ?? '',
       itemName: itemName,
-      categoryLarge: categoryMetadata?.displayPath ?? '',
-      categorySmall: categoryMetadata?.categoryId ?? '',
+      categoryLarge:
+          categoryMetadata?.displayPath ??
+          (shopMode == ShopMode.bunjang ? '' : generalCategory),
+      categorySmall:
+          categoryMetadata?.categoryId ??
+          (shopMode == ShopMode.bunjang ? '' : generalCategory),
       target: target ?? '',
       color: color ?? '',
       labelSize: labelSize ?? '',
@@ -141,10 +147,15 @@ String? _usableValue(FieldObservation<String> observation) {
 List<String> _reviewReasons({
   required GatewayRecognitionEvidence evidence,
   required PhotoQualityReport photoQuality,
+  required ShopMode shopMode,
 }) {
   final reasons = <String>[];
-  if (_confirmedCategoryId(evidence.categoryId) == null) {
+  if (shopMode == ShopMode.bunjang &&
+      _confirmedCategoryId(evidence.categoryId) == null) {
     reasons.add('AUTO_DEFERRED: 확정 목록에서 세부 카테고리를 결정하지 못했습니다.');
+  } else if (shopMode != ShopMode.bunjang &&
+      !_isUsableAt(evidence.categoryLabel, 0.70)) {
+    reasons.add('AUTO_DEFERRED: 상품 종류를 안정적으로 분류하지 못했습니다.');
   }
   if (!_isObservedAt(evidence.brand, 0.85)) {
     reasons.add('AUTO_DEFERRED: 브랜드 사진 근거가 부족합니다.');
@@ -156,15 +167,16 @@ List<String> _reviewReasons({
   if (evidence.highRisk) {
     reasons.add('AUTO_DEFERRED: 고위험 브랜드 또는 정품 우려가 있습니다.');
   }
-  final qualityIssues = photoQuality.results
+  final unusablePhotos = photoQuality.results
       .where((result) => !result.isUsableForRecognition)
       .map(
         (result) =>
             '${result.photoId}: ${result.findings.map((finding) => finding.issue.name).join(', ')}',
       )
       .toList(growable: false);
-  if (qualityIssues.isNotEmpty) {
-    reasons.add('AUTO_DEFERRED: 사진 품질 확인 ${qualityIssues.join(' / ')}');
+  if (unusablePhotos.isNotEmpty &&
+      unusablePhotos.length == photoQuality.results.length) {
+    reasons.add('AUTO_DEFERRED: 모든 사진의 품질 확인 ${unusablePhotos.join(' / ')}');
   }
   reasons.add('시세 검색 결과가 아직 없어 자동 가격을 결정하지 못했습니다.');
   return List<String>.unmodifiable(reasons.toSet());
@@ -186,6 +198,14 @@ String? _confirmedCategoryId(FieldObservation<String> observation) {
 
 bool _isObservedAt(FieldObservation<String> observation, double confidence) =>
     observation.status == ObservationStatus.observed &&
+    observation.confidence >= confidence &&
+    _hasText(observation.value);
+
+bool _isUsableAt(FieldObservation<String> observation, double confidence) =>
+    const <ObservationStatus>{
+      ObservationStatus.observed,
+      ObservationStatus.inferred,
+    }.contains(observation.status) &&
     observation.confidence >= confidence &&
     _hasText(observation.value);
 

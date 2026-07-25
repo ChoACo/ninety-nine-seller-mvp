@@ -18,14 +18,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      RELEASE_VERSION: "0.3.0"
-      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
-      DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
-      DROPBOX_ROOT: ${{ secrets.DROPBOX_ROOT }}
-      UPDATE_MANIFEST_URL: ${{ secrets.UPDATE_MANIFEST_URL }}
-      UPDATE_SIGNING_KEY_ID: ${{ secrets.UPDATE_SIGNING_KEY_ID }}
-      UPDATE_SIGNING_PUBLIC_KEY: ${{ secrets.UPDATE_SIGNING_PUBLIC_KEY }}
-      UPDATE_SIGNING_PRIVATE_KEY_JSON: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_JSON }}
+      RELEASE_VERSION: "0.3.1"
 
     steps:
       - name: Check out source
@@ -44,17 +37,6 @@ jobs:
         shell: powershell
         run: choco install innosetup --no-progress -y
 
-      - name: Write temporary update signing key
-        shell: powershell
-        run: |
-          $keyPath = Join-Path $env:RUNNER_TEMP 'ninety-nine-update-private.json'
-          [IO.File]::WriteAllText(
-            $keyPath,
-            $env:UPDATE_SIGNING_PRIVATE_KEY_JSON,
-            [Text.UTF8Encoding]::new($false)
-          )
-          "UPDATE_PRIVATE_KEY_PATH=$keyPath" >> $env:GITHUB_ENV
-
       - name: Validate source
         shell: powershell
         run: |
@@ -65,20 +47,41 @@ jobs:
 
       - name: Build and publish
         shell: powershell
+        env:
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          DROPBOX_REFRESH_TOKEN: ${{ secrets.DROPBOX_REFRESH_TOKEN }}
+          DROPBOX_ROOT: ${{ secrets.DROPBOX_ROOT }}
+          UPDATE_MANIFEST_URL: ${{ secrets.UPDATE_MANIFEST_URL }}
+          UPDATE_SIGNING_KEY_ID: ${{ secrets.UPDATE_SIGNING_KEY_ID }}
+          UPDATE_SIGNING_PUBLIC_KEY: ${{ secrets.UPDATE_SIGNING_PUBLIC_KEY }}
+          UPDATE_SIGNING_PRIVATE_KEY_JSON: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_JSON }}
         run: |
-          $notes = (git log -1 --pretty=%s).Trim()
-          .\release.ps1 `
-            -Version $env:RELEASE_VERSION `
-            -Build ([int]$env:GITHUB_RUN_NUMBER) `
-            -ReleaseNotes $notes `
-            -SkipTests `
-            -ManifestUrl $env:UPDATE_MANIFEST_URL `
-            -UpdateKeyId $env:UPDATE_SIGNING_KEY_ID `
-            -UpdatePublicKey $env:UPDATE_SIGNING_PUBLIC_KEY `
-            -UpdatePrivateKeyPath $env:UPDATE_PRIVATE_KEY_PATH `
-            -DropboxAppKey $env:DROPBOX_APP_KEY `
-            -DropboxRefreshToken $env:DROPBOX_REFRESH_TOKEN `
-            -DropboxRoot $env:DROPBOX_ROOT
+          $keyPath = Join-Path $env:RUNNER_TEMP 'ninety-nine-update-private.json'
+          try {
+            [IO.File]::WriteAllText(
+              $keyPath,
+              $env:UPDATE_SIGNING_PRIVATE_KEY_JSON,
+              [Text.UTF8Encoding]::new($false)
+            )
+            $notes = (git log -1 --pretty=%s).Trim()
+            .\release.ps1 `
+              -Version $env:RELEASE_VERSION `
+              -Build ([int]$env:GITHUB_RUN_NUMBER) `
+              -ReleaseNotes $notes `
+              -SkipTests `
+              -ManifestUrl $env:UPDATE_MANIFEST_URL `
+              -UpdateKeyId $env:UPDATE_SIGNING_KEY_ID `
+              -UpdatePublicKey $env:UPDATE_SIGNING_PUBLIC_KEY `
+              -UpdatePrivateKeyPath $keyPath `
+              -DropboxAppKey $env:DROPBOX_APP_KEY `
+              -DropboxRefreshToken $env:DROPBOX_REFRESH_TOKEN `
+              -DropboxRoot $env:DROPBOX_ROOT
+          }
+          finally {
+            if (Test-Path -LiteralPath $keyPath) {
+              Remove-Item -LiteralPath $keyPath -Force
+            }
+          }
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

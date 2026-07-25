@@ -70,6 +70,8 @@ class ShopAnalysisCoordinator extends ChangeNotifier {
     int productCount, {
     ProductRepository? repository,
     SaleProfile saleProfile = SaleProfile.general,
+    String? targetProductId,
+    bool forceReanalysis = false,
   }) async {
     if (!_initialized) await loadMode();
     final selectedMode = _currentMode;
@@ -80,6 +82,8 @@ class ShopAnalysisCoordinator extends ChangeNotifier {
       shopMode: selectedMode,
       repository: repository,
       saleProfile: saleProfile,
+      targetProductId: targetProductId,
+      forceReanalysis: forceReanalysis,
     );
     for (final draft in drafts) {
       draft.shopMode = selectedMode;

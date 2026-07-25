@@ -1,6 +1,6 @@
 # 작업 인계
 
-작성일: 2026-07-25
+작성일: 2026-07-26
 
 ## 프로그램 상태
 
@@ -30,8 +30,8 @@ Ninety Nine Seller는 개인용 Windows 상품 분석 프로그램으로 정리�
 
 - 소스 저장소: `https://github.com/ChoACo/ninety-nine-seller-mvp`
 - 기본 브랜치: `main`
-- 현재 개발 버전: `0.3.0`
-- 기존 설치 검증 버전: `0.2.0+4`
+- 현재 개발 버전: `0.3.1`
+- 기존 설치 검증 버전: `0.3.0+5`
 - `main`의 새 커밋은 GitHub Actions Windows 빌드를 실행한다.
 - 워크플로는 비밀 검사, 정적 분석, 전체 테스트, Windows release, Inno Setup을 거친다.
 - Dropbox `latest.json`은 설치 파일 업로드와 Ed25519 서명 검증이 끝난 뒤 마지막에 교체한다.
@@ -59,3 +59,7 @@ GitHub Actions secrets의 실제 값과 로컬 `tool/release_config.local.json`�
 - 기능 추가 전 네 화면 중 어느 사용자 흐름에 필요한지 먼저 확인한다.
 - 데이터 스키마 삭제는 기존 사용자 DB 마이그레이션 계획 없이 진행하지 않는다.
 - 새 배포는 버전 또는 더 높은 build 번호로만 게시한다.
+- 저장용 사진 ID는 작업 ID를 포함한 전역 고유값을 사용하고 OpenAI의
+  `photo-0` 슬롯 이름과 분리한다.
+- 일반 모드는 안정적인 상품 종류를 요구하고, 번장 모드만 확인된 54개
+  세부 카테고리 ID를 필수로 요구한다.

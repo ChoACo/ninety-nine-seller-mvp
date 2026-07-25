@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:uuid/uuid.dart';
 
+import '../catalog/bunjang_category_catalog.dart';
+import '../catalog/bunjang_category_metadata.dart';
 import '../models/product_repository.dart';
 import '../models/recognition/photo_quality.dart';
 import '../models/recognition/recognition_contracts.dart';
@@ -70,6 +72,7 @@ class SellerAnalysisWorkflowService {
     required String jobId,
     required List<File> sourceImages,
     bool confirmUnknownOutcomeRetry = false,
+    bool requireMappedCategory = true,
   }) async {
     final job = await repository.getAnalysisJob(jobId);
     if (job == null) {
@@ -196,7 +199,11 @@ class SellerAnalysisWorkflowService {
       );
       final serverJobId = _requiredResponseString(response, 'jobId');
       final resultJson = jsonEncode(response['result']);
-      final category = recognition.evidence.categoryLabel;
+      final category = recognition.evidence.categoryId;
+      final confirmedCategoryId = _confirmedCategoryId(category);
+      final categoryMetadata = confirmedCategoryId == null
+          ? null
+          : BunjangCategoryMetadataCatalog.byId[confirmedCategoryId];
       final alternateConfidences =
           category.candidates
               .map((candidate) => candidate.confidence)
@@ -219,13 +226,20 @@ class SellerAnalysisWorkflowService {
           id: 'category_decision_$runId',
           workItemId: job.workItemId,
           recognitionResultId: recognitionRecordId,
-          catalogVersion: 'pending-template-leaf-selection',
-          query: category.value ?? category.rawText ?? '',
-          status: switch (category.status) {
-            ObservationStatus.unknown => 'unknown',
-            ObservationStatus.conflict => 'conflict',
-            _ => 'unmapped',
-          },
+          catalogVersion: BunjangCategoryCatalogLoader.defaultCatalogVersion,
+          categoryId: confirmedCategoryId,
+          query:
+              category.value ??
+              recognition.evidence.categoryLabel.value ??
+              category.rawText ??
+              '',
+          status: categoryMetadata != null
+              ? 'mapped'
+              : switch (category.status) {
+                  ObservationStatus.unknown => 'unknown',
+                  ObservationStatus.conflict => 'conflict',
+                  _ => 'unmapped',
+                },
           confidence: category.confidence,
           runnerUpConfidence: alternateConfidences.isEmpty
               ? 0
@@ -238,7 +252,8 @@ class SellerAnalysisWorkflowService {
                 )
                 .toList(growable: false),
           ),
-          reason: '템플릿 leaf category ID가 아직 선택되지 않았습니다.',
+          reason:
+              categoryMetadata?.displayPath ?? '확정된 번장 세부 카테고리 ID를 선택하지 못했습니다.',
           decidedBy: 'aiObservation',
           createdAt: _clock().toUtc(),
         ),
@@ -250,7 +265,8 @@ class SellerAnalysisWorkflowService {
           initialQuality: initialQuality,
           recognizedQuality: qualityWithRecognizedRoles,
           highRisk: recognition.evidence.highRisk,
-          categoryMapped: false,
+          categoryMapped: categoryMetadata != null,
+          categoryRequired: requireMappedCategory,
         ),
         resultJson: resultJson,
         model: recognition.model,
@@ -309,6 +325,20 @@ class SellerAnalysisWorkflowService {
   }
 }
 
+String? _confirmedCategoryId(FieldObservation<String> observation) {
+  if (!const <ObservationStatus>{
+        ObservationStatus.observed,
+        ObservationStatus.inferred,
+      }.contains(observation.status) ||
+      observation.confidence < 0.90) {
+    return null;
+  }
+  final value = observation.value?.trim();
+  return value != null && BunjangCategoryMetadataCatalog.byId.containsKey(value)
+      ? value
+      : null;
+}
+
 String _checkpoint({
   required String stage,
   String? sessionId,
@@ -362,9 +392,10 @@ bool _requiresReview({
   required PhotoQualityReport recognizedQuality,
   required bool highRisk,
   required bool categoryMapped,
+  required bool categoryRequired,
 }) {
   return !initialQuality.passed ||
       !recognizedQuality.passed ||
       highRisk ||
-      !categoryMapped;
+      (categoryRequired && !categoryMapped);
 }

@@ -56,6 +56,8 @@ class GatewayProductAnalysisService {
     ProductRepository? repository,
     SaleProfile saleProfile = SaleProfile.general,
     bool confirmUnknownOutcomeRetry = false,
+    String? targetProductId,
+    bool forceReanalysis = false,
   }) async {
     if (productCount != 1) {
       throw ArgumentError.value(
@@ -67,22 +69,47 @@ class GatewayProductAnalysisService {
     if (images.isEmpty || images.length > 8) {
       throw ArgumentError.value(images.length, 'images', '사진은 1~8장이어야 합니다.');
     }
+    final normalizedTargetProductId = targetProductId?.trim();
+    if (targetProductId != null && normalizedTargetProductId!.isEmpty) {
+      throw ArgumentError.value(
+        targetProductId,
+        'targetProductId',
+        '기존 상품 ID는 비어 있을 수 없습니다.',
+      );
+    }
     final store = repository;
     if (store == null) {
       throw ArgumentError.notNull('repository');
     }
     final sourceFiles = images.map((image) => File(image.path)).toList();
     final fingerprint = await _sourceFingerprint(sourceFiles);
-    final suffix = fingerprint.substring(0, 32).toLowerCase();
+    final suffix = _analysisIdentitySuffix(
+      fingerprint: fingerprint,
+      shopMode: shopMode,
+      targetProductId: normalizedTargetProductId,
+    );
     final batchId = 'batch_$suffix';
     final workItemId = 'item_$suffix';
     final jobId = 'recognition_$suffix';
-    final productId = 'product_$suffix';
+    final productId = normalizedTargetProductId ?? 'product_$suffix';
+    final persistNewProduct = normalizedTargetProductId == null;
     final now = _clock().toUtc();
+    if (normalizedTargetProductId != null) {
+      final targets = (await store.all())
+          .where((product) => product.id == normalizedTargetProductId)
+          .toList(growable: false);
+      if (targets.length != 1) {
+        throw StateError('재분석할 기존 상품을 찾을 수 없습니다: $normalizedTargetProductId');
+      }
+      if (targets.single.shopMode != shopMode) {
+        throw StateError('재분석 대상의 판매처 모드가 현재 선택과 다릅니다.');
+      }
+    }
     final gateway = await _gatewayFactory();
 
     final existingItem = await store.getWorkItem(workItemId);
-    if (existingItem?.productId != null) {
+    final existingBatch = await store.getWorkBatch(batchId);
+    if (!forceReanalysis && existingItem?.productId != null) {
       final existing = (await store.all())
           .where((product) => product.id == existingItem!.productId)
           .toList(growable: false);
@@ -95,32 +122,79 @@ class GatewayProductAnalysisService {
                   WorkItemStatus.queued,
                   WorkItemStatus.paused,
                   WorkItemStatus.pausedCreditRequired,
+                  WorkItemStatus.failed,
+                  WorkItemStatus.cancelled,
                 }.contains(marketJob.status))) {
           final storedRecognition = await _loadStoredRecognition(
             store,
             workItemId: workItemId,
           );
           if (storedRecognition != null) {
-            await _runMarketStage(
-              repository: store,
-              gateway: gateway as SellerMarketGateway,
-              workItemId: workItemId,
-              jobId: 'market_$suffix',
-              idempotencyKey: 'market:$fingerprint',
-              recognition: storedRecognition,
-              draft: existingProduct,
-              saleProfile: saleProfile,
-              createdAt: now,
-              confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
-            );
-            return <ProductDraft>[existingProduct];
+            try {
+              await _runMarketStage(
+                repository: store,
+                gateway: gateway as SellerMarketGateway,
+                workItemId: workItemId,
+                jobId: 'market_$suffix',
+                idempotencyKey: 'market:${shopMode.name}:$suffix',
+                recognition: storedRecognition,
+                draft: existingProduct,
+                saleProfile: saleProfile,
+                createdAt: now,
+                confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+                persistDraft: true,
+                forceReanalysis: false,
+              );
+              await _finalizeSuccessfulAnalysis(
+                repository: store,
+                workItemId: workItemId,
+                batchId: batchId,
+                existingBatch: existingBatch,
+                shopMode: shopMode,
+                saleProfile: saleProfile,
+                sourceFiles: sourceFiles,
+                draft: existingProduct,
+                recognition: storedRecognition,
+                createdAt: now,
+              );
+              return <ProductDraft>[existingProduct];
+            } on SellerAnalysisPausedException catch (error) {
+              await _updateBatchAfterFailure(
+                store,
+                workItemId: workItemId,
+                batchId: batchId,
+                existingBatch: existingBatch,
+                shopMode: shopMode,
+                saleProfile: saleProfile,
+                sourceFiles: sourceFiles,
+                status: error.status,
+                failureCode: error.code,
+                failureDiagnostic: null,
+                createdAt: now,
+              );
+              rethrow;
+            } on Object catch (error) {
+              await _updateBatchAfterFailure(
+                store,
+                workItemId: workItemId,
+                batchId: batchId,
+                existingBatch: existingBatch,
+                shopMode: shopMode,
+                saleProfile: saleProfile,
+                sourceFiles: sourceFiles,
+                status: WorkItemStatus.failed,
+                failureCode: _analysisFailureCode(error),
+                failureDiagnostic: _analysisFailureDiagnostic(error),
+                createdAt: now,
+              );
+              rethrow;
+            }
           }
         }
         return existing;
       }
     }
 
-    final existingBatch = await store.getWorkBatch(batchId);
     if (existingBatch == null) {
       await store.saveWorkBatch(
         WorkBatch(
@@ -147,6 +221,9 @@ class GatewayProductAnalysisService {
           currentJobId: jobId,
           metadataJson: jsonEncode(<String, Object?>{
             'sourceFingerprint': fingerprint,
+            'shopMode': shopMode.name,
+            if (normalizedTargetProductId != null)
+              'targetProductId': normalizedTargetProductId,
           }),
           createdAt: now,
           updatedAt: now,
@@ -172,7 +249,10 @@ class GatewayProductAnalysisService {
       if (!reusableManagedPhotos) {
         managedPhotos = <WorkItemPhoto>[];
         for (var index = 0; index < sourceFiles.length; index++) {
-          final photoId = 'photo-$index';
+          // `work_item_photos.id` is a database-wide primary key. Keep the
+          // OpenAI-facing slot name (`photo-0`, `photo-1`, ...) separate from
+          // this durable storage identity so different products cannot collide.
+          final photoId = '${workItemId}_photo_$index';
           final copy = await _managedMediaService.importOriginal(
             source: sourceFiles[index],
             batchId: batchId,
@@ -201,11 +281,20 @@ class GatewayProductAnalysisService {
         job = AnalysisJob(
           id: jobId,
           workItemId: workItemId,
-          idempotencyKey: 'recognition:$fingerprint',
+          idempotencyKey: 'recognition:${shopMode.name}:$suffix:1',
           status: WorkItemStatus.queued,
           checkpoint: 'photos_persisted',
           createdAt: now,
           updatedAt: now,
+        );
+        await store.saveAnalysisJob(job);
+      } else if (_shouldRequeue(job.status, force: forceReanalysis)) {
+        job = _requeuedJob(
+          job,
+          idempotencyKey:
+              'recognition:${shopMode.name}:$suffix:${job.attemptCount + 1}',
+          checkpoint: 'photos_persisted',
+          updatedAt: _clock().toUtc(),
         );
         await store.saveAnalysisJob(job);
       }
@@ -220,6 +309,7 @@ class GatewayProductAnalysisService {
         jobId: jobId,
         sourceImages: managedPhotos.map((photo) => File(photo.path)).toList(),
         confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+        requireMappedCategory: shopMode == ShopMode.bunjang,
       );
       final roles = <String, String>{
         for (final role in result.recognition.evidence.photoRoles)
@@ -236,7 +326,7 @@ class GatewayProductAnalysisService {
                 originalPath: photo.originalPath,
                 position: photo.position,
                 isCover: photo.isCover,
-                role: roles[photo.id] ?? '',
+                role: roles['photo-${photo.position}'] ?? '',
                 contentHash: photo.contentHash,
                 fileSize: photo.fileSize,
                 createdAt: photo.createdAt,
@@ -252,74 +342,48 @@ class GatewayProductAnalysisService {
         recognition: result.recognition,
         photoQuality: result.photoQuality,
       );
-      await store.save(draft);
-      await store.linkWorkItemProduct(
-        workItemId: workItemId,
-        productId: productId,
-        updatedAt: _clock().toUtc(),
-      );
+      if (persistNewProduct) {
+        await store.save(draft);
+        await store.linkWorkItemProduct(
+          workItemId: workItemId,
+          productId: productId,
+          updatedAt: _clock().toUtc(),
+        );
+      }
       if (gateway is SellerMarketGateway) {
         await _runMarketStage(
           repository: store,
           gateway: gateway as SellerMarketGateway,
           workItemId: workItemId,
           jobId: 'market_$suffix',
-          idempotencyKey: 'market:$fingerprint',
+          idempotencyKey: 'market:${shopMode.name}:$suffix',
           recognition: result.recognition,
           draft: draft,
           saleProfile: saleProfile,
           createdAt: now,
           confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+          persistDraft: persistNewProduct,
+          forceReanalysis: forceReanalysis,
         );
       }
-      await _saveReviewIssues(
-        store,
-        workItemId: workItemId,
-        fingerprint: fingerprint,
-        reviewReason: draft.reviewReason,
-      );
-      final completedItem = await store.getWorkItem(workItemId);
-      if (completedItem != null) {
-        final metadata = _decodeMetadata(completedItem.metadataJson)
-          ..['automationDisposition'] = draft.reviewRequired
-              ? 'AUTO_DEFERRED'
-              : 'AUTO_RESOLVED'
-          ..['completedAtUtc'] = _clock().toUtc().toIso8601String()
-          ..['recognitionModel'] = result.recognition.model
-          ..['recognitionPromptVersion'] = result.recognition.promptVersion;
-        await store.saveWorkItem(
-          WorkItem(
-            id: completedItem.id,
-            batchId: completedItem.batchId,
-            productId: completedItem.productId,
-            position: completedItem.position,
-            status: draft.reviewRequired
-                ? WorkItemStatus.needsReview
-                : WorkItemStatus.ready,
-            lastError: completedItem.lastError,
-            currentJobId: completedItem.currentJobId,
-            pauseReason: completedItem.pauseReason,
-            metadataJson: jsonEncode(metadata),
-            createdAt: completedItem.createdAt,
-            updatedAt: _clock().toUtc(),
-          ),
-        );
-      }
-      await store.saveWorkBatch(
-        WorkBatch(
-          id: batchId,
-          name: existingBatch?.name ?? '상품 분석',
-          shopMode: shopMode,
-          status: draft.reviewRequired
-              ? WorkItemStatus.needsReview
-              : WorkItemStatus.ready,
-          saleProfile: existingBatch?.saleProfile ?? saleProfile,
-          sourceDirectory:
-              existingBatch?.sourceDirectory ??
-              _commonSourceDirectory(sourceFiles),
-          createdAt: existingBatch?.createdAt ?? now,
+      if (!persistNewProduct) {
+        await store.linkWorkItemProduct(
+          workItemId: workItemId,
+          productId: productId,
           updatedAt: _clock().toUtc(),
-        ),
+        );
+      }
+      await _finalizeSuccessfulAnalysis(
+        repository: store,
+        workItemId: workItemId,
+        batchId: batchId,
+        existingBatch: existingBatch,
+        shopMode: shopMode,
+        saleProfile: saleProfile,
+        sourceFiles: sourceFiles,
+        draft: draft,
+        recognition: result.recognition,
+        createdAt: now,
       );
       return <ProductDraft>[draft];
     } on SellerAnalysisPausedException catch (error) {
@@ -332,10 +396,12 @@ class GatewayProductAnalysisService {
         saleProfile: saleProfile,
         sourceFiles: sourceFiles,
         status: error.status,
+        failureCode: error.code,
+        failureDiagnostic: null,
         createdAt: now,
       );
       rethrow;
-    } on Object {
+    } on Object catch (error) {
       await _updateBatchAfterFailure(
         store,
         workItemId: workItemId,
@@ -345,6 +411,8 @@ class GatewayProductAnalysisService {
         saleProfile: saleProfile,
         sourceFiles: sourceFiles,
         status: WorkItemStatus.failed,
+        failureCode: _analysisFailureCode(error),
+        failureDiagnostic: _analysisFailureDiagnostic(error),
         createdAt: now,
       );
       rethrow;
@@ -368,6 +436,8 @@ class GatewayProductAnalysisService {
     required SaleProfile saleProfile,
     required DateTime createdAt,
     required bool confirmUnknownOutcomeRetry,
+    required bool persistDraft,
+    required bool forceReanalysis,
   }) async {
     var job = await repository.getAnalysisJob(jobId);
     if (job == null) {
@@ -375,14 +445,31 @@ class GatewayProductAnalysisService {
         id: jobId,
         workItemId: workItemId,
         stage: 'market',
-        idempotencyKey: idempotencyKey,
+        idempotencyKey: '$idempotencyKey:1',
         status: WorkItemStatus.queued,
         checkpoint: 'recognition_completed',
         createdAt: createdAt,
         updatedAt: _clock().toUtc(),
       );
       await repository.saveAnalysisJob(job);
+    } else if (_shouldRequeue(job.status, force: forceReanalysis)) {
+      job = _requeuedJob(
+        job,
+        idempotencyKey: '$idempotencyKey:${job.attemptCount + 1}',
+        checkpoint: 'recognition_completed',
+        updatedAt: _clock().toUtc(),
+      );
+      await repository.saveAnalysisJob(job);
     }
+    final recognitionRequiresReview = draft.reviewReason
+        .split('\n')
+        .map((line) => line.trim())
+        .any(
+          (line) =>
+              line.isNotEmpty &&
+              !line.startsWith('시세 검색') &&
+              !line.contains('검증된 시세'),
+        );
     final result =
         await SellerMarketPricingWorkflowService(
           repository: repository,
@@ -396,10 +483,10 @@ class GatewayProductAnalysisService {
           confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
           // Category selection and any recognition issues still own the final
           // ready/review decision even when a price is fully verified.
-          forceReview: draft.reviewRequired,
+          forceReview: recognitionRequiresReview,
         );
     _applyMarketResult(draft, result);
-    await repository.save(draft);
+    if (persistDraft) await repository.save(draft);
   }
 
   Future<GatewayRecognitionResult?> _loadStoredRecognition(
@@ -432,27 +519,122 @@ class GatewayProductAnalysisService {
     return null;
   }
 
+  Future<void> _finalizeSuccessfulAnalysis({
+    required ProductRepository repository,
+    required String workItemId,
+    required String batchId,
+    required WorkBatch? existingBatch,
+    required ShopMode shopMode,
+    required SaleProfile saleProfile,
+    required List<File> sourceFiles,
+    required ProductDraft draft,
+    required GatewayRecognitionResult recognition,
+    required DateTime createdAt,
+  }) async {
+    await _saveReviewIssues(
+      repository,
+      workItemId: workItemId,
+      reviewReason: draft.reviewReason,
+    );
+    final completedItem = await repository.getWorkItem(workItemId);
+    if (completedItem != null) {
+      final metadata = _decodeMetadata(completedItem.metadataJson)
+        ..['automationDisposition'] = draft.reviewRequired
+            ? 'AUTO_DEFERRED'
+            : 'AUTO_RESOLVED'
+        ..['completedAtUtc'] = _clock().toUtc().toIso8601String()
+        ..['recognitionModel'] = recognition.model
+        ..['recognitionPromptVersion'] = recognition.promptVersion
+        ..remove('failureCode')
+        ..remove('failureDiagnostic')
+        ..remove('failedAtUtc');
+      await repository.saveWorkItem(
+        WorkItem(
+          id: completedItem.id,
+          batchId: completedItem.batchId,
+          productId: completedItem.productId,
+          position: completedItem.position,
+          status: draft.reviewRequired
+              ? WorkItemStatus.needsReview
+              : WorkItemStatus.ready,
+          lastError: '',
+          currentJobId: completedItem.currentJobId,
+          pauseReason: '',
+          metadataJson: jsonEncode(metadata),
+          createdAt: completedItem.createdAt,
+          updatedAt: _clock().toUtc(),
+        ),
+      );
+    }
+    await repository.saveWorkBatch(
+      WorkBatch(
+        id: batchId,
+        name: existingBatch?.name ?? '상품 분석',
+        shopMode: shopMode,
+        status: draft.reviewRequired
+            ? WorkItemStatus.needsReview
+            : WorkItemStatus.ready,
+        saleProfile: existingBatch?.saleProfile ?? saleProfile,
+        sourceDirectory:
+            existingBatch?.sourceDirectory ??
+            _commonSourceDirectory(sourceFiles),
+        createdAt: existingBatch?.createdAt ?? createdAt,
+        updatedAt: _clock().toUtc(),
+      ),
+    );
+  }
+
   Future<void> _saveReviewIssues(
     ProductRepository repository, {
     required String workItemId,
-    required String fingerprint,
     required String reviewReason,
   }) async {
+    final resolvedAt = _clock().toUtc();
+    final allIssues = await repository.listReviewIssues(workItemId: workItemId);
+    final previous = allIssues
+        .where((issue) => issue.status == WorkflowReviewIssueStatus.open)
+        .toList(growable: false);
+    for (final issue in previous) {
+      await repository.saveReviewIssue(
+        ReviewIssueRecord(
+          id: issue.id,
+          workItemId: issue.workItemId,
+          fieldName: issue.fieldName,
+          severity: issue.severity,
+          status: WorkflowReviewIssueStatus.resolved,
+          code: issue.code,
+          message: issue.message,
+          evidencePhotoIdsJson: issue.evidencePhotoIdsJson,
+          createdAt: issue.createdAt,
+          resolvedAt: resolvedAt,
+          resolution: 'superseded_by_reanalysis',
+        ),
+      );
+    }
     final reasons = reviewReason
         .split('\n')
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
         .toList(growable: false);
+    final existingIds = allIssues.map((issue) => issue.id).toSet();
+    var nextSequence = allIssues.length;
     for (var index = 0; index < reasons.length; index++) {
+      var issueId = 'issue_${workItemId}_${nextSequence++}';
+      while (existingIds.contains(issueId)) {
+        issueId = 'issue_${workItemId}_${nextSequence++}';
+      }
+      existingIds.add(issueId);
       await repository.saveReviewIssue(
         ReviewIssueRecord(
-          id: 'issue_${fingerprint.substring(0, 20).toLowerCase()}_$index',
+          id: issueId,
           workItemId: workItemId,
           fieldName: _reviewField(reasons[index]),
           severity: WorkflowReviewIssueSeverity.blocking,
           status: WorkflowReviewIssueStatus.open,
           code: _reviewCode(reasons[index]),
           message: reasons[index],
+          resolvedAt: null,
+          resolution: '',
           createdAt: _clock().toUtc(),
         ),
       );
@@ -468,6 +650,8 @@ class GatewayProductAnalysisService {
     required SaleProfile saleProfile,
     required List<File> sourceFiles,
     required WorkItemStatus status,
+    required String failureCode,
+    required String? failureDiagnostic,
     required DateTime createdAt,
   }) async {
     final item = await repository.getWorkItem(workItemId);
@@ -479,7 +663,12 @@ class GatewayProductAnalysisService {
         ..['automationDisposition'] = retrying
             ? AutomationDisposition.autoRetry.storageCode
             : AutomationDisposition.failedPermanent.storageCode
+        ..['failureCode'] = failureCode
+        ..remove('failureDiagnostic')
         ..['failedAtUtc'] = _clock().toUtc().toIso8601String();
+      if (failureDiagnostic != null) {
+        metadata['failureDiagnostic'] = failureDiagnostic;
+      }
       await repository.saveWorkItem(
         WorkItem(
           id: item.id,
@@ -487,7 +676,7 @@ class GatewayProductAnalysisService {
           productId: item.productId,
           position: item.position,
           status: status,
-          lastError: item.lastError,
+          lastError: failureCode,
           currentJobId: item.currentJobId,
           pauseReason: item.pauseReason,
           metadataJson: jsonEncode(metadata),
@@ -642,4 +831,75 @@ String _reviewCode(String reason) {
     return 'price_review_required';
   }
   return 'manual_review_required';
+}
+
+String _analysisFailureCode(Object error) {
+  if (error is SellerAiGatewayException) return error.code;
+  if (error is ManagedMediaException || error is FileSystemException) {
+    return 'local_media_import_failed';
+  }
+  final message = error.toString();
+  if (message.contains('UNIQUE constraint failed: work_item_photos.id')) {
+    return 'photo_record_conflict';
+  }
+  if (error is ArgumentError ||
+      error is StateError ||
+      error is FormatException) {
+    return 'local_workflow_contract_failed';
+  }
+  return 'local_analysis_failed';
+}
+
+String? _analysisFailureDiagnostic(Object error) {
+  if (error is! SellerAiGatewayException) return null;
+  final cause = error.cause;
+  if (cause is! String) return null;
+  final diagnostic = cause.trim();
+  if (diagnostic.isEmpty) return null;
+  return diagnostic.length <= 500 ? diagnostic : diagnostic.substring(0, 500);
+}
+
+String _analysisIdentitySuffix({
+  required String fingerprint,
+  required ShopMode shopMode,
+  required String? targetProductId,
+}) {
+  final identity = <String>[
+    shopMode.name,
+    targetProductId ?? 'new-product',
+    fingerprint,
+  ].join('\n');
+  return sha256.convert(utf8.encode(identity)).toString().substring(0, 32);
+}
+
+bool _shouldRequeue(WorkItemStatus status, {bool force = false}) {
+  if (status == WorkItemStatus.failed || status == WorkItemStatus.cancelled) {
+    return true;
+  }
+  return force &&
+      const <WorkItemStatus>{
+        WorkItemStatus.needsReview,
+        WorkItemStatus.ready,
+        WorkItemStatus.exported,
+      }.contains(status);
+}
+
+AnalysisJob _requeuedJob(
+  AnalysisJob job, {
+  required String idempotencyKey,
+  required String checkpoint,
+  required DateTime updatedAt,
+}) {
+  return AnalysisJob(
+    id: job.id,
+    workItemId: job.workItemId,
+    status: WorkItemStatus.queued,
+    attemptCount: job.attemptCount,
+    checkpoint: checkpoint,
+    idempotencyKey: idempotencyKey,
+    stage: job.stage,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    updatedAt: updatedAt,
+  );
 }

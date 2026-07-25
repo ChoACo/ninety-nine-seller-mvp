@@ -57,8 +57,8 @@ void main() {
       expect(categoryDecisions, hasLength(1));
       expect(categoryDecisions.single.query, '후드티');
       expect(categoryDecisions.single.categoryId, isNull);
-      expect(categoryDecisions.single.status, 'unmapped');
-      expect(categoryDecisions.single.confidence, 0.95);
+      expect(categoryDecisions.single.status, 'unknown');
+      expect(categoryDecisions.single.confidence, 0);
       expect(await fixture.preparedDirectory.list().toList(), isEmpty);
     } finally {
       await fixture.dispose();

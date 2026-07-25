@@ -8,7 +8,6 @@ import 'package:ninety_nine_seller_mvp/services/seller_ai_gateway.dart';
 
 const _imagePath = String.fromEnvironment('NINETY_NINE_SMOKE_IMAGE');
 const _skipMarket = bool.fromEnvironment('NINETY_NINE_SMOKE_SKIP_MARKET');
-const _smokeApiKey = String.fromEnvironment('NINETY_NINE_OPENAI_KEY');
 
 void main() {
   test(
@@ -27,7 +26,7 @@ void main() {
         reason: 'AI 검수 사진은 600KiB 이하여야 합니다.',
       );
 
-      final client = DirectOpenAiClient(apiKey: _smokeApiKey);
+      final client = await DirectOpenAiClient.fromCredentialStore();
       final session = await client.createAnalysisSession(
         workItemId: 'live-smoke-${DateTime.now().millisecondsSinceEpoch}',
         photoCount: 1,

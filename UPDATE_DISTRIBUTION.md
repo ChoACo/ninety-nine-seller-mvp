@@ -45,8 +45,8 @@ Dropbox에 업로드하지 않고 설치 파일까지만 확인하려면:
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -File .\release.ps1 `
-  -Version 0.3.0 `
-  -Build 1 `
+  -Version 0.3.1 `
+  -Build 6 `
   -ReleaseNotes "로컬 설치 검증" `
   -SkipUpload
 ```

@@ -543,6 +543,8 @@ mixin _HomeAnalysisActions on _HomeStateBase, _HomeErrorFormatting {
             1,
             repository: _repo,
             saleProfile: _saleProfile,
+            targetProductId: existing.id,
+            forceReanalysis: true,
           );
           if (drafts.length != 1) {
             throw const FormatException('AI가 상품 하나의 재분석 결과를 반환하지 않았습니다.');

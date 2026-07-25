@@ -3,6 +3,12 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
     [string]$ImagePath,
+    [ValidateNotNullOrEmpty()]
+    [string]$RecognitionModel = 'gpt-5.6-terra',
+    [ValidateNotNullOrEmpty()]
+    [string]$RecognitionReviewModel = 'gpt-5.6-sol',
+    [ValidateNotNullOrEmpty()]
+    [string]$MarketModel = 'gpt-5.6-terra',
     [switch]$SkipMarket
 )
 
@@ -22,11 +28,10 @@ if (-not [System.IO.File]::Exists($ImagePath)) {
 }
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$configPath = Join-Path $PSScriptRoot 'release_config.local.json'
 $credentialPath = Join-Path $env:LOCALAPPDATA 'NinetyNineSeller\config\openai_key.dpapi'
-$temporaryImage = Join-Path $env:TEMP 'ninety-nine-live-smoke.jpg'
-$temporaryDefines = Join-Path $env:TEMP 'ninety-nine-live-smoke-defines.json'
-$bstr = [IntPtr]::Zero
+$temporaryToken = [Guid]::NewGuid().ToString('N')
+$temporaryImage = Join-Path $env:TEMP "ninety-nine-live-smoke-$temporaryToken.jpg"
+$temporaryDefines = Join-Path $env:TEMP "ninety-nine-live-smoke-defines-$temporaryToken.json"
 $testExitCode = 0
 
 try {
@@ -74,54 +79,10 @@ try {
     if (-not (Test-Path -LiteralPath $credentialPath -PathType Leaf)) {
         throw '앱 설정에서 이 PC의 OpenAI API 키를 먼저 등록해 주세요.'
     }
-    Add-Type -AssemblyName System.Security
-    $protectedBytes = [Convert]::FromBase64String(
-        (Get-Content -Raw -LiteralPath $credentialPath).Trim()
-    )
-    $plainBytes = [Security.Cryptography.ProtectedData]::Unprotect(
-        $protectedBytes,
-        $null,
-        [Security.Cryptography.DataProtectionScope]::CurrentUser
-    )
-    $key = [Text.Encoding]::UTF8.GetString($plainBytes)
-    $config = if (Test-Path -LiteralPath $configPath -PathType Leaf) {
-        Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
-    }
-    else {
-        $null
-    }
-    $recognitionModel = if (
-        $null -ne $config -and
-        $config.PSObject.Properties.Name -contains 'directOpenAi'
-    ) {
-        [string]$config.directOpenAi.recognitionModel
-    }
-    else {
-        'gpt-5.6-sol'
-    }
-    $recognitionReviewModel = if (
-        $null -ne $config -and
-        $config.PSObject.Properties.Name -contains 'directOpenAi'
-    ) {
-        [string]$config.directOpenAi.recognitionReviewModel
-    }
-    else {
-        $recognitionModel
-    }
-    $marketModel = if (
-        $null -ne $config -and
-        $config.PSObject.Properties.Name -contains 'directOpenAi'
-    ) {
-        [string]$config.directOpenAi.marketModel
-    }
-    else {
-        $recognitionModel
-    }
     $defines = [ordered]@{
-        NINETY_NINE_OPENAI_KEY = $key
-        NINETY_NINE_RECOGNITION_MODEL = $recognitionModel
-        NINETY_NINE_RECOGNITION_REVIEW_MODEL = $recognitionReviewModel
-        NINETY_NINE_MARKET_MODEL = $marketModel
+        NINETY_NINE_RECOGNITION_MODEL = $RecognitionModel.Trim()
+        NINETY_NINE_RECOGNITION_REVIEW_MODEL = $RecognitionReviewModel.Trim()
+        NINETY_NINE_MARKET_MODEL = $MarketModel.Trim()
         NINETY_NINE_SMOKE_IMAGE = $temporaryImage
         NINETY_NINE_SMOKE_SKIP_MARKET = $SkipMarket.IsPresent
     }
@@ -140,8 +101,6 @@ try {
     }
 }
 finally {
-    $key = $null
-    $plainBytes = $null
     Remove-TemporaryFile $temporaryDefines
     Remove-TemporaryFile $temporaryImage
 }

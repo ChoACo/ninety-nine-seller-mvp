@@ -7,8 +7,14 @@ void main() {
   group('lean release pipeline contract', () {
     test('main push produces a numbered Windows release', () {
       final workflow = File('.github/workflows/release.yml').readAsStringSync();
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      final version = RegExp(
+        r'^version:\s*(\d+\.\d+\.\d+)\+\d+\s*$',
+        multiLine: true,
+      ).firstMatch(pubspec)!.group(1)!;
       expect(workflow, contains('branches:'));
       expect(workflow, contains('- main'));
+      expect(workflow, contains('RELEASE_VERSION: "$version"'));
       expect(workflow, contains(r'$env:GITHUB_RUN_NUMBER'));
       expect(workflow, contains('NinetyNineSellerSetup.exe'));
       expect(workflow, contains('- name: Validate source'));
@@ -39,12 +45,81 @@ void main() {
         expect(publish, contains('UPDATE_SIGNING_PUBLIC_KEY'));
         expect(publish, contains('commitSha'));
         expect(publish, contains('installerSha256'));
+        expect(
+          publish,
+          contains(
+            '--dart-define=NINETY_NINE_RECOGNITION_MODEL='
+            r'$productionRecognitionModel',
+          ),
+        );
+        expect(
+          publish,
+          contains(
+            '--dart-define=NINETY_NINE_RECOGNITION_REVIEW_MODEL='
+            r'$productionRecognitionReviewModel',
+          ),
+        );
+        expect(
+          publish,
+          contains(
+            '--dart-define=NINETY_NINE_MARKET_MODEL='
+            r'$productionMarketModel',
+          ),
+        );
         expect(publish, isNot(contains('NINETY_NINE_OPENAI_KEY')));
         expect(publish, isNot(contains('authenticodePublisher')));
         expect(signingTool, contains("const _manifestSchema = 2;"));
         expect(signingTool, contains('NinetyNineSeller Update Manifest v2'));
       },
     );
+
+    test('live OpenAI smoke uses the exact production model defaults', () {
+      final publish = File(
+        'tool/publish_dropbox_update.ps1',
+      ).readAsStringSync();
+      final smoke = File(
+        'tool/run_live_direct_openai_smoke_test.ps1',
+      ).readAsStringSync();
+      for (final model in <String>['gpt-5.6-terra', 'gpt-5.6-sol']) {
+        expect(publish, contains(model));
+        expect(smoke, contains(model));
+      }
+      expect(smoke, isNot(contains('directOpenAi')));
+      expect(smoke, isNot(contains('NINETY_NINE_OPENAI_KEY')));
+      expect(
+        File('tool/live_direct_openai_smoke_test.dart').readAsStringSync(),
+        contains('DirectOpenAiClient.fromCredentialStore()'),
+      );
+    });
+
+    test('release secrets are scoped only to the steps that use them', () {
+      final workflow = File('.github/workflows/release.yml').readAsStringSync();
+      final jobEnvironment = workflow
+          .split('    steps:')[0]
+          .split('    env:')[1];
+      expect(jobEnvironment, isNot(contains('secrets.')));
+      expect(
+        workflow,
+        contains(
+          'UPDATE_SIGNING_PRIVATE_KEY_JSON: '
+          r'${{ secrets.UPDATE_SIGNING_PRIVATE_KEY_JSON }}',
+        ),
+      );
+      expect(
+        workflow,
+        contains(
+          'DROPBOX_REFRESH_TOKEN: '
+          r'${{ secrets.DROPBOX_REFRESH_TOKEN }}',
+        ),
+      );
+      expect(
+        workflow.indexOf('- name: Validate source'),
+        lessThan(workflow.indexOf('UPDATE_SIGNING_PRIVATE_KEY_JSON:')),
+      );
+      expect(workflow, contains('finally {'));
+      expect(workflow, contains(r'Remove-Item -LiteralPath $keyPath -Force'));
+      expect(workflow, isNot(contains('UPDATE_PRIVATE_KEY_PATH=')));
+    });
 
     test('example config contains only distribution metadata', () {
       final decoded =

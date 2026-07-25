@@ -28,7 +28,7 @@ void main() {
     expect(draft.isExportReady, isFalse);
     expect(draft.reviewReason, contains('브랜드'));
     expect(draft.reviewReason, contains('사이즈'));
-    expect(draft.reviewReason, contains('세부 카테고리'));
+    expect(draft.reviewReason, isNot(contains('세부 카테고리')));
     expect(draft.reviewReason, contains('시세 검색'));
   });
 
@@ -49,6 +49,8 @@ void main() {
     expect(draft.description, contains('상품 종류: 후드티'));
     expect(draft.description, isNot(contains('확인 필요')));
     expect(draft.shopMode, ShopMode.damiShop);
+    expect(draft.categoryLarge, '후드티');
+    expect(draft.categorySmall, '후드티');
   });
 
   test('고위험 판독을 항상 명시적 수동 검수 사유로 보존한다', () {
@@ -63,6 +65,80 @@ void main() {
     expect(draft.reviewRequired, isTrue);
     expect(draft.reviewReason, contains('고위험'));
     expect(draft.manualApproved, isFalse);
+  });
+
+  test('번장 모드만 확정된 세부 카테고리 ID를 필수로 요구한다', () {
+    final general = builder.build(
+      productId: 'product-general',
+      managedImagePaths: const [r'C:\managed\front.png'],
+      shopMode: ShopMode.myShop,
+      recognition: _recognition(),
+      photoQuality: _quality(),
+    );
+    final bunjang = builder.build(
+      productId: 'product-bunjang',
+      managedImagePaths: const [r'C:\managed\front.png'],
+      shopMode: ShopMode.bunjang,
+      recognition: _recognition(),
+      photoQuality: _quality(),
+    );
+
+    expect(general.reviewReason, isNot(contains('세부 카테고리')));
+    expect(bunjang.reviewReason, contains('세부 카테고리'));
+  });
+
+  test('일부 보조 사진 문제는 전체 분석을 막지 않고 모든 사진 문제만 보류한다', () {
+    final oneUsable = builder.build(
+      productId: 'product-one-usable',
+      managedImagePaths: const [
+        r'C:\managed\front.png',
+        r'C:\managed\detail.png',
+      ],
+      shopMode: ShopMode.myShop,
+      recognition: _recognition(),
+      photoQuality: PhotoQualityReport(<PhotoQualityResult>[
+        PhotoQualityResult(
+          photoId: 'photo-0',
+          role: PhotoRole.front,
+          findings: const <PhotoQualityFinding>[],
+        ),
+        PhotoQualityResult(
+          photoId: 'photo-1',
+          role: PhotoRole.detail,
+          findings: const <PhotoQualityFinding>[
+            PhotoQualityFinding(issue: PhotoQualityIssue.blurred),
+          ],
+        ),
+      ]),
+    );
+    final noneUsable = builder.build(
+      productId: 'product-none-usable',
+      managedImagePaths: const [
+        r'C:\managed\front.png',
+        r'C:\managed\detail.png',
+      ],
+      shopMode: ShopMode.myShop,
+      recognition: _recognition(),
+      photoQuality: PhotoQualityReport(<PhotoQualityResult>[
+        PhotoQualityResult(
+          photoId: 'photo-0',
+          role: PhotoRole.front,
+          findings: const <PhotoQualityFinding>[
+            PhotoQualityFinding(issue: PhotoQualityIssue.blurred),
+          ],
+        ),
+        PhotoQualityResult(
+          photoId: 'photo-1',
+          role: PhotoRole.detail,
+          findings: const <PhotoQualityFinding>[
+            PhotoQualityFinding(issue: PhotoQualityIssue.tooDark),
+          ],
+        ),
+      ]),
+    );
+
+    expect(oneUsable.reviewReason, isNot(contains('모든 사진의 품질')));
+    expect(noneUsable.reviewReason, contains('모든 사진의 품질'));
   });
 }
 

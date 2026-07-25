@@ -128,6 +128,9 @@ $installerPath = Join-Path $installerDirectory 'NinetyNineSellerSetup.exe'
 $hashPath = Join-Path $installerDirectory 'NinetyNineSellerSetup.sha256'
 $payloadPath = Join-Path $installerDirectory 'latest.payload.json'
 $manifestPath = Join-Path $installerDirectory 'latest.json'
+$productionRecognitionModel = 'gpt-5.6-terra'
+$productionRecognitionReviewModel = 'gpt-5.6-sol'
+$productionMarketModel = 'gpt-5.6-terra'
 
 Push-Location $appRoot
 try {
@@ -164,7 +167,10 @@ try {
         "--dart-define=APP_BUILD=$Build",
         "--dart-define=UPDATE_MANIFEST_URL=$ManifestUrl",
         "--dart-define=UPDATE_SIGNING_KEY_ID=$UpdateKeyId",
-        "--dart-define=UPDATE_SIGNING_PUBLIC_KEY=$UpdatePublicKey"
+        "--dart-define=UPDATE_SIGNING_PUBLIC_KEY=$UpdatePublicKey",
+        "--dart-define=NINETY_NINE_RECOGNITION_MODEL=$productionRecognitionModel",
+        "--dart-define=NINETY_NINE_RECOGNITION_REVIEW_MODEL=$productionRecognitionReviewModel",
+        "--dart-define=NINETY_NINE_MARKET_MODEL=$productionMarketModel"
     )
     Invoke-CheckedCommand `
         -FilePath $flutter `
