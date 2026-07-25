@@ -26,7 +26,7 @@ void main() {
 
       final homeSource = File(
         'lib/screens/home_screen.dart',
-      ).readAsStringSync();
+      ).readAsStringSync().replaceAll('\r\n', '\n');
       expect(
         homeSource,
         contains(
