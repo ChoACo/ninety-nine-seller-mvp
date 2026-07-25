@@ -1,0 +1,570 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../config/shop_mode.dart';
+import '../models/product_draft.dart';
+import '../models/product_repository.dart';
+import '../models/season_snapshot.dart';
+import '../models/workflow_models.dart';
+import '../pricing_v2/pricing_models.dart';
+import 'gateway_image_preprocessor.dart';
+import 'gateway_product_draft_builder.dart';
+import 'gateway_recognition_result.dart';
+import 'direct_openai_client.dart';
+import 'managed_media_service.dart';
+import 'seller_analysis_workflow_service.dart';
+import 'seller_ai_gateway.dart';
+import 'seller_market_pricing_workflow_service.dart';
+import 'seller_market_pricing_service.dart';
+
+typedef SellerAnalysisGatewayFactory = SellerAnalysisGateway Function();
+
+/// Unified, durable entry point used by all shop modes.
+///
+/// It owns local media import, stable job identity, direct OpenAI execution and
+/// safe draft creation. The key arrives only in the signed desktop build.
+class GatewayProductAnalysisService {
+  GatewayProductAnalysisService({
+    SellerAnalysisGatewayFactory? gatewayFactory,
+    ManagedMediaService? managedMediaService,
+    GatewayImagePreprocessor? imagePreprocessor,
+    GatewayProductDraftBuilder? draftBuilder,
+    DateTime Function()? clock,
+  }) : _gatewayFactory =
+           gatewayFactory ?? (() => DirectOpenAiClient.fromEnvironment()),
+       _managedMediaService =
+           managedMediaService ?? const ManagedMediaService(),
+       _imagePreprocessor = imagePreprocessor ?? GatewayImagePreprocessor(),
+       _draftBuilder = draftBuilder ?? const GatewayProductDraftBuilder(),
+       _clock = clock ?? DateTime.now;
+
+  final SellerAnalysisGatewayFactory _gatewayFactory;
+  final ManagedMediaService _managedMediaService;
+  final GatewayImagePreprocessor _imagePreprocessor;
+  final GatewayProductDraftBuilder _draftBuilder;
+  final DateTime Function() _clock;
+
+  Future<List<ProductDraft>> analyze(
+    List<XFile> images,
+    int productCount, {
+    required ShopMode shopMode,
+    SeasonSnapshot? season,
+    ProductRepository? repository,
+    SaleProfile saleProfile = SaleProfile.general,
+    bool confirmUnknownOutcomeRetry = false,
+  }) async {
+    if (productCount != 1) {
+      throw ArgumentError.value(
+        productCount,
+        'productCount',
+        '통합 분석은 사진 묶음 한 상품씩 실행해야 합니다.',
+      );
+    }
+    if (images.isEmpty || images.length > 8) {
+      throw ArgumentError.value(images.length, 'images', '사진은 1~8장이어야 합니다.');
+    }
+    final store = repository;
+    if (store == null) {
+      throw ArgumentError.notNull('repository');
+    }
+    final sourceFiles = images.map((image) => File(image.path)).toList();
+    final fingerprint = await _sourceFingerprint(sourceFiles);
+    final suffix = fingerprint.substring(0, 32).toLowerCase();
+    final batchId = 'batch_$suffix';
+    final workItemId = 'item_$suffix';
+    final jobId = 'recognition_$suffix';
+    final productId = 'product_$suffix';
+    final now = _clock().toUtc();
+    final gateway = _gatewayFactory();
+
+    final existingItem = await store.getWorkItem(workItemId);
+    if (existingItem?.productId != null) {
+      final existing = (await store.all())
+          .where((product) => product.id == existingItem!.productId)
+          .toList(growable: false);
+      if (existing.length == 1 && existing.single.shopMode == shopMode) {
+        final existingProduct = existing.single;
+        final marketJob = await store.getAnalysisJob('market_$suffix');
+        if (gateway is SellerMarketGateway &&
+            (marketJob == null ||
+                const <WorkItemStatus>{
+                  WorkItemStatus.queued,
+                  WorkItemStatus.paused,
+                  WorkItemStatus.pausedCreditRequired,
+                }.contains(marketJob.status))) {
+          final storedRecognition = await _loadStoredRecognition(
+            store,
+            workItemId: workItemId,
+          );
+          if (storedRecognition != null) {
+            await _runMarketStage(
+              repository: store,
+              gateway: gateway as SellerMarketGateway,
+              workItemId: workItemId,
+              jobId: 'market_$suffix',
+              idempotencyKey: 'market:$fingerprint',
+              recognition: storedRecognition,
+              draft: existingProduct,
+              saleProfile: saleProfile,
+              createdAt: now,
+              confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+            );
+            return <ProductDraft>[existingProduct];
+          }
+        }
+        return existing;
+      }
+    }
+
+    final existingBatch = await store.getWorkBatch(batchId);
+    if (existingBatch == null) {
+      await store.saveWorkBatch(
+        WorkBatch(
+          id: batchId,
+          name: '상품 분석 ${now.toLocal().toIso8601String().substring(0, 16)}',
+          shopMode: shopMode,
+          status: WorkItemStatus.grouping,
+          saleProfile: saleProfile,
+          sourceDirectory: _commonSourceDirectory(sourceFiles),
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+    } else if (existingBatch.shopMode != shopMode) {
+      throw StateError('같은 사진 묶음이 다른 가게 작업에 이미 연결되어 있습니다.');
+    }
+    if (existingItem == null) {
+      await store.saveWorkItem(
+        WorkItem(
+          id: workItemId,
+          batchId: batchId,
+          position: 0,
+          status: WorkItemStatus.grouping,
+          currentJobId: jobId,
+          metadataJson: jsonEncode(<String, Object?>{
+            'sourceFingerprint': fingerprint,
+            'seasonDateKey': season?.dateKey,
+          }),
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+    }
+
+    try {
+      var managedPhotos = existingItem == null
+          ? <WorkItemPhoto>[]
+          : await store.listWorkItemPhotos(workItemId: workItemId);
+      final reusableManagedPhotos =
+          managedPhotos.length == sourceFiles.length &&
+          managedPhotos.every(
+            (photo) =>
+                photo.contentHash?.trim().isNotEmpty == true &&
+                File(photo.path).existsSync(),
+          ) &&
+          managedMediaFingerprint(
+                managedPhotos.map((photo) => photo.contentHash!),
+              ) ==
+              fingerprint;
+      if (!reusableManagedPhotos) {
+        managedPhotos = <WorkItemPhoto>[];
+        for (var index = 0; index < sourceFiles.length; index++) {
+          final photoId = 'photo-$index';
+          final copy = await _managedMediaService.importOriginal(
+            source: sourceFiles[index],
+            batchId: batchId,
+            workItemId: workItemId,
+            photoId: photoId,
+          );
+          managedPhotos.add(
+            WorkItemPhoto(
+              id: photoId,
+              workItemId: workItemId,
+              path: copy.path,
+              originalPath: copy.originalPath,
+              position: index,
+              isCover: index == 0,
+              contentHash: copy.sha256Hex,
+              fileSize: copy.fileSize,
+              createdAt: now,
+            ),
+          );
+        }
+        await store.replaceWorkItemPhotos(workItemId, managedPhotos);
+      }
+
+      var job = await store.getAnalysisJob(jobId);
+      if (job == null) {
+        job = AnalysisJob(
+          id: jobId,
+          workItemId: workItemId,
+          idempotencyKey: 'recognition:$fingerprint',
+          status: WorkItemStatus.queued,
+          checkpoint: 'photos_persisted',
+          createdAt: now,
+          updatedAt: now,
+        );
+        await store.saveAnalysisJob(job);
+      }
+
+      final workflow = SellerAnalysisWorkflowService(
+        repository: store,
+        gateway: gateway,
+        imagePreprocessor: _imagePreprocessor,
+        clock: _clock,
+      );
+      final result = await workflow.run(
+        jobId: jobId,
+        sourceImages: managedPhotos.map((photo) => File(photo.path)).toList(),
+        confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+      );
+      final roles = <String, String>{
+        for (final role in result.recognition.evidence.photoRoles)
+          role.photoId: role.role.name,
+      };
+      await store.replaceWorkItemPhotos(
+        workItemId,
+        managedPhotos
+            .map(
+              (photo) => WorkItemPhoto(
+                id: photo.id,
+                workItemId: photo.workItemId,
+                path: photo.path,
+                originalPath: photo.originalPath,
+                position: photo.position,
+                isCover: photo.isCover,
+                role: roles[photo.id] ?? '',
+                contentHash: photo.contentHash,
+                fileSize: photo.fileSize,
+                createdAt: photo.createdAt,
+                updatedAt: _clock().toUtc(),
+              ),
+            )
+            .toList(growable: false),
+      );
+      final draft = _draftBuilder.build(
+        productId: productId,
+        managedImagePaths: managedPhotos.map((photo) => photo.path).toList(),
+        shopMode: shopMode,
+        recognition: result.recognition,
+        photoQuality: result.photoQuality,
+      );
+      await store.save(draft);
+      await store.linkWorkItemProduct(
+        workItemId: workItemId,
+        productId: productId,
+        updatedAt: _clock().toUtc(),
+      );
+      if (gateway is SellerMarketGateway) {
+        await _runMarketStage(
+          repository: store,
+          gateway: gateway as SellerMarketGateway,
+          workItemId: workItemId,
+          jobId: 'market_$suffix',
+          idempotencyKey: 'market:$fingerprint',
+          recognition: result.recognition,
+          draft: draft,
+          saleProfile: saleProfile,
+          createdAt: now,
+          confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+        );
+      }
+      await _saveReviewIssues(
+        store,
+        workItemId: workItemId,
+        fingerprint: fingerprint,
+        reviewReason: draft.reviewReason,
+      );
+      await store.saveWorkBatch(
+        WorkBatch(
+          id: batchId,
+          name: existingBatch?.name ?? '상품 분석',
+          shopMode: shopMode,
+          status: WorkItemStatus.needsReview,
+          saleProfile: existingBatch?.saleProfile ?? saleProfile,
+          sourceDirectory:
+              existingBatch?.sourceDirectory ??
+              _commonSourceDirectory(sourceFiles),
+          createdAt: existingBatch?.createdAt ?? now,
+          updatedAt: _clock().toUtc(),
+        ),
+      );
+      return <ProductDraft>[draft];
+    } on SellerAnalysisPausedException catch (error) {
+      await _updateBatchAfterFailure(
+        store,
+        batchId: batchId,
+        existingBatch: existingBatch,
+        shopMode: shopMode,
+        saleProfile: saleProfile,
+        sourceFiles: sourceFiles,
+        status: error.status,
+        createdAt: now,
+      );
+      rethrow;
+    } on Object {
+      await _updateBatchAfterFailure(
+        store,
+        batchId: batchId,
+        existingBatch: existingBatch,
+        shopMode: shopMode,
+        saleProfile: saleProfile,
+        sourceFiles: sourceFiles,
+        status: WorkItemStatus.failed,
+        createdAt: now,
+      );
+      rethrow;
+    }
+  }
+
+  Future<String> testConnection() async {
+    final gateway = _gatewayFactory();
+    if (gateway is DirectOpenAiClient) return 'OpenAI 직접 연결 준비됨';
+    return '테스트 분석 연결 준비됨';
+  }
+
+  Future<void> _runMarketStage({
+    required ProductRepository repository,
+    required SellerMarketGateway gateway,
+    required String workItemId,
+    required String jobId,
+    required String idempotencyKey,
+    required GatewayRecognitionResult recognition,
+    required ProductDraft draft,
+    required SaleProfile saleProfile,
+    required DateTime createdAt,
+    required bool confirmUnknownOutcomeRetry,
+  }) async {
+    var job = await repository.getAnalysisJob(jobId);
+    if (job == null) {
+      job = AnalysisJob(
+        id: jobId,
+        workItemId: workItemId,
+        stage: 'market',
+        idempotencyKey: idempotencyKey,
+        status: WorkItemStatus.queued,
+        checkpoint: 'recognition_completed',
+        createdAt: createdAt,
+        updatedAt: _clock().toUtc(),
+      );
+      await repository.saveAnalysisJob(job);
+    }
+    final result =
+        await SellerMarketPricingWorkflowService(
+          repository: repository,
+          gateway: gateway,
+          clock: _clock,
+        ).run(
+          jobId: jobId,
+          recognition: recognition.evidence,
+          profile: saleProfile,
+          productGroup: _productPriceGroup(recognition.evidence),
+          confirmUnknownOutcomeRetry: confirmUnknownOutcomeRetry,
+          // Category selection and any recognition issues still own the final
+          // ready/review decision even when a price is fully verified.
+          forceReview: true,
+        );
+    _applyMarketResult(draft, result);
+    await repository.save(draft);
+  }
+
+  Future<GatewayRecognitionResult?> _loadStoredRecognition(
+    ProductRepository repository, {
+    required String workItemId,
+  }) async {
+    final jobs = await repository.listAnalysisJobs(workItemId: workItemId);
+    final recognitionJobs = jobs
+        .where((job) => job.stage == 'recognition')
+        .toList(growable: false);
+    for (final job in recognitionJobs) {
+      final runs = await repository.listAnalysisRuns(jobId: job.id);
+      final succeeded =
+          runs
+              .where((run) => run.status == AnalysisRunStatus.succeeded)
+              .toList(growable: false)
+            ..sort((left, right) => right.attempt.compareTo(left.attempt));
+      if (succeeded.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(succeeded.first.resultJson);
+        if (decoded is! Map) continue;
+        return GatewayRecognitionResult.fromGatewayResponse(<String, Object?>{
+          'jobId': 'restored-${job.id}',
+          'result': Map<String, Object?>.from(decoded),
+        });
+      } on FormatException {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _saveReviewIssues(
+    ProductRepository repository, {
+    required String workItemId,
+    required String fingerprint,
+    required String reviewReason,
+  }) async {
+    final reasons = reviewReason
+        .split('\n')
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+    for (var index = 0; index < reasons.length; index++) {
+      await repository.saveReviewIssue(
+        ReviewIssueRecord(
+          id: 'issue_${fingerprint.substring(0, 20).toLowerCase()}_$index',
+          workItemId: workItemId,
+          fieldName: _reviewField(reasons[index]),
+          severity: WorkflowReviewIssueSeverity.blocking,
+          status: WorkflowReviewIssueStatus.open,
+          code: _reviewCode(reasons[index]),
+          message: reasons[index],
+          createdAt: _clock().toUtc(),
+        ),
+      );
+    }
+  }
+
+  Future<void> _updateBatchAfterFailure(
+    ProductRepository repository, {
+    required String batchId,
+    required WorkBatch? existingBatch,
+    required ShopMode shopMode,
+    required SaleProfile saleProfile,
+    required List<File> sourceFiles,
+    required WorkItemStatus status,
+    required DateTime createdAt,
+  }) {
+    return repository.saveWorkBatch(
+      WorkBatch(
+        id: batchId,
+        name: existingBatch?.name ?? '상품 분석',
+        shopMode: shopMode,
+        saleProfile: existingBatch?.saleProfile ?? saleProfile,
+        status: status,
+        sourceDirectory:
+            existingBatch?.sourceDirectory ??
+            _commonSourceDirectory(sourceFiles),
+        createdAt: existingBatch?.createdAt ?? createdAt,
+        updatedAt: _clock().toUtc(),
+      ),
+    );
+  }
+}
+
+ProductPriceGroup _productPriceGroup(GatewayRecognitionEvidence evidence) {
+  final value = <String>[
+    evidence.itemType.value ?? '',
+    evidence.categoryLabel.value ?? '',
+  ].join(' ').toLowerCase();
+  if (RegExp(r'코트|재킷|자켓|점퍼|패딩|아우터|블레이저').hasMatch(value)) {
+    return ProductPriceGroup.outerwear;
+  }
+  if (RegExp(r'바지|팬츠|스커트|치마|데님|청바지|쇼츠|반바지').hasMatch(value)) {
+    return ProductPriceGroup.bottom;
+  }
+  return ProductPriceGroup.top;
+}
+
+void _applyMarketResult(ProductDraft draft, SellerMarketPricingResult result) {
+  final recommendation = result.decision.recommendation;
+  final selectedTier = result.decision.evidence.selectedTier;
+  final reviewLines = draft.reviewReason
+      .split('\n')
+      .map((line) => line.trim())
+      .where(
+        (line) =>
+            line.isNotEmpty &&
+            !line.contains('검증된 시세') &&
+            !line.startsWith('시세 검색'),
+      )
+      .toList();
+  final used = result.decision.evidence.usedObservations;
+  final sourceCount = used
+      .map((observation) => observation.source)
+      .toSet()
+      .length;
+
+  if (recommendation != null) {
+    draft
+      ..marketLow = recommendation.clearanceKrw
+      ..marketTypical = recommendation.generalKrw
+      ..marketHigh = recommendation.generalKrw
+      ..marketConfidence = switch (selectedTier) {
+        EvidenceTier.exact => 95,
+        EvidenceTier.similar => 85,
+        EvidenceTier.category => 70,
+        null => 0,
+      }
+      ..pricingSource = PricingSource.marketV2
+      ..manualApproved = false
+      ..marketEvidence =
+          '검증 출처 ${result.quotes.verifiedSources.length}개 · '
+          '채택 매물 ${used.length}개/$sourceCount개 마켓 · '
+          '${selectedTier?.name ?? 'none'} 일치';
+  }
+
+  final automaticPrice = result.approvedAutomaticPriceKrw;
+  if (automaticPrice != null) {
+    draft.price = automaticPrice;
+  } else {
+    draft.price = 0;
+    if (recommendation == null) draft.pricingSource = PricingSource.unknown;
+    final reason = result.highRisk
+        ? '고위험 브랜드는 검증된 시세가 있어도 가격을 직접 승인해 주세요.'
+        : '시세 검색 근거가 부족하여 가격을 직접 승인해 주세요.';
+    reviewLines.add(reason);
+    if (recommendation == null) {
+      draft.marketEvidence =
+          '검색 실패 (검증된 근거 부족: '
+          '${result.decision.reasons.map((value) => value.name).join(', ')})';
+    }
+  }
+  draft
+    ..reviewReason = reviewLines.toSet().join('\n')
+    ..reviewRequired = draft.reviewReason.isNotEmpty;
+}
+
+Future<String> _sourceFingerprint(List<File> files) async {
+  final hashes = <String>[];
+  for (final file in files) {
+    if (!await file.exists()) {
+      throw FileSystemException('사진 파일을 찾을 수 없습니다.', file.path);
+    }
+    hashes.add((await sha256.bind(file.openRead()).first).toString());
+  }
+  return managedMediaFingerprint(hashes);
+}
+
+String? _commonSourceDirectory(List<File> files) {
+  if (files.isEmpty) return null;
+  final parent = files.first.parent.absolute.path;
+  return files.every((file) => file.parent.absolute.path == parent)
+      ? parent
+      : null;
+}
+
+String _reviewField(String reason) {
+  if (reason.contains('카테고리')) return 'category';
+  if (reason.contains('브랜드') || reason.contains('정품')) return 'brand';
+  if (reason.contains('사이즈')) return 'recommended_size';
+  if (reason.contains('사진')) return 'photos';
+  if (reason.contains('시세') || reason.contains('가격')) return 'price';
+  return 'product';
+}
+
+String _reviewCode(String reason) {
+  if (reason.contains('카테고리')) return 'category_unmapped';
+  if (reason.contains('브랜드') || reason.contains('정품')) {
+    return 'brand_review_required';
+  }
+  if (reason.contains('사이즈')) return 'size_review_required';
+  if (reason.contains('사진')) return 'photo_quality';
+  if (reason.contains('시세') || reason.contains('가격')) {
+    return 'price_review_required';
+  }
+  return 'manual_review_required';
+}

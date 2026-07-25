@@ -1,0 +1,28 @@
+{
+  "authMode": "pkce",
+  "appKey": "DROPBOX_APP_KEY",
+  "refreshTokenProtected": "WINDOWS_DPAPI_ENCRYPTED_VALUE",
+  "dropboxRoot": "/NinetyNineSellerUpdates",
+  "manifestPath": "/NinetyNineSellerUpdates/latest.json",
+  "manifestPublicUrl": "https://www.dropbox.com/scl/fi/.../latest.json?dl=1",
+  "directOpenAi": {
+    "apiKeyProtected": "WINDOWS_DPAPI_ENCRYPTED_VALUE",
+    "recognitionModel": "gpt-5.6-sol",
+    "recognitionReviewModel": "gpt-5.6-sol",
+    "marketModel": "gpt-5.6-sol"
+  },
+  "codeSigning": {
+    "certificateThumbprint": "REPLACE_WITH_40_HEX_SHA1_THUMBPRINT",
+    "certificateSha256": "REPLACE_WITH_64_HEX_CERTIFICATE_SHA256",
+    "publisher": "CN=Ninety Nine Seller",
+    "timestampUrl": "http://timestamp.digicert.com",
+    "signToolPath": ""
+  },
+  "updateSigning": {
+    "keyId": "release-2026-01",
+    "privateKeyPath": "C:\\Users\\OPERATOR\\AppData\\Local\\NinetyNineSeller\\release-signing\\update-signing-key.local.json",
+    "publicKey": "REPLACE_WITH_32_BYTE_UNPADDED_BASE64URL_PUBLIC_KEY"
+  },
+  "lastVersion": "0.1.0",
+  "lastBuild": 1
+}

@@ -1,0 +1,41 @@
+name: ninety_nine_seller_mvp
+description: Used clothing listing automation MVP for Bunjang xlsx upload.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.12.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  archive: ^3.6.1
+  crypto: ^3.0.7
+  cryptography: ^2.7.0
+  cupertino_icons: ^1.0.8
+  excel: ^4.0.6
+  file_picker: ^8.1.7
+  image_picker: ^1.1.2
+  intl: ^0.19.0
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  shared_preferences: ^2.5.3
+  sqflite: ^2.3.3+1
+  sqflite_common_ffi: ^2.4.2
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/bgzt_template_202604.xlsx
+    - assets/bgzt_catalog_202604.json
+    - assets/bgzt_catalog_202604.diff.json
+    - assets/branding/brand-banner-mobile.jpg
+    - assets/branding/brand-banner-wide.png
+    - assets/branding/brand-banner.png
+    - assets/branding/app-icon.png

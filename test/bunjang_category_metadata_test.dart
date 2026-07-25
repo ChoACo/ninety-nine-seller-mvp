@@ -1,0 +1,35 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ninety_nine_seller_mvp/catalog/bunjang_category_catalog.dart';
+import 'package:ninety_nine_seller_mvp/catalog/bunjang_category_metadata.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('stores every explicitly confirmed clothing category name', () {
+    expect(BunjangCategoryMetadataCatalog.byId, hasLength(54));
+    expect(
+      BunjangCategoryMetadataCatalog.byCategoryId('310300200')?.displayPath,
+      '여성의류 > 아우터 > 패딩',
+    );
+    expect(
+      BunjangCategoryMetadataCatalog.byCategoryId('320120200')?.displayPath,
+      '남성의류 > 바지 > 슬랙스',
+    );
+  });
+
+  test('never makes up metadata for unconfirmed template IDs', () {
+    expect(BunjangCategoryMetadataCatalog.byCategoryId('700600400'), isNull);
+    expect(BunjangCategoryMetadataCatalog.byCategoryId('999999999'), isNull);
+  });
+
+  test(
+    'every stored metadata ID is a category in the template catalog',
+    () async {
+      final catalog = await const BunjangCategoryCatalogLoader()
+          .loadVersionedCatalogFromAsset();
+      for (final categoryId in BunjangCategoryMetadataCatalog.byId.keys) {
+        expect(catalog.categoryById(categoryId), isNotNull, reason: categoryId);
+      }
+    },
+  );
+}
