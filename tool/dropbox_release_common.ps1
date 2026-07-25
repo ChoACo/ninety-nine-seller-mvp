@@ -278,10 +278,15 @@ function Invoke-CheckedCommand {
     )
 
     $extension = [IO.Path]::GetExtension($FilePath)
-    if ($extension -in @('.bat', '.cmd')) {
+    $fileName = [IO.Path]::GetFileName($FilePath)
+    if (
+        $extension -in @('.bat', '.cmd') -or
+        $fileName.Equals('ISCC.exe', [StringComparison]::OrdinalIgnoreCase)
+    ) {
         $quotedArguments = @($Arguments | ForEach-Object {
             '"' + $_.Replace('"', '\"') + '"'
         })
+        Write-Host "실행 시작: $fileName"
         $process = Start-Process `
             -FilePath $FilePath `
             -ArgumentList $quotedArguments `
@@ -289,6 +294,7 @@ function Invoke-CheckedCommand {
             -Wait `
             -PassThru
         $exitCode = $process.ExitCode
+        Write-Host "실행 완료: $fileName (exitCode=$exitCode)"
     }
     else {
         & $FilePath @Arguments

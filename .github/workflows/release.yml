@@ -55,7 +55,15 @@ jobs:
           )
           "UPDATE_PRIVATE_KEY_PATH=$keyPath" >> $env:GITHUB_ENV
 
-      - name: Build, test, and publish
+      - name: Validate source
+        shell: powershell
+        run: |
+          .\tool\verify_source_secrets.ps1
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build and publish
         shell: powershell
         run: |
           $notes = (git log -1 --pretty=%s).Trim()
@@ -63,6 +71,7 @@ jobs:
             -Version $env:RELEASE_VERSION `
             -Build ([int]$env:GITHUB_RUN_NUMBER) `
             -ReleaseNotes $notes `
+            -SkipTests `
             -ManifestUrl $env:UPDATE_MANIFEST_URL `
             -UpdateKeyId $env:UPDATE_SIGNING_KEY_ID `
             -UpdatePublicKey $env:UPDATE_SIGNING_PUBLIC_KEY `

@@ -11,6 +11,9 @@ void main() {
       expect(workflow, contains('- main'));
       expect(workflow, contains(r'$env:GITHUB_RUN_NUMBER'));
       expect(workflow, contains('NinetyNineSellerSetup.exe'));
+      expect(workflow, contains('- name: Validate source'));
+      expect(workflow, contains('- name: Build and publish'));
+      expect(workflow, contains('-SkipTests'));
     });
 
     test(
@@ -68,6 +71,14 @@ void main() {
       ]) {
         expect(File(path).existsSync(), isFalse, reason: path);
       }
+    });
+
+    test('Inno compiler uses a waited child process', () {
+      final common = File('tool/dropbox_release_common.ps1').readAsStringSync();
+      expect(common, contains("'ISCC.exe'"));
+      expect(common, contains('Start-Process'));
+      expect(common, contains('-Wait'));
+      expect(common, contains('-PassThru'));
     });
   });
 }
