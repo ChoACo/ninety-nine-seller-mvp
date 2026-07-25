@@ -73,12 +73,19 @@ void main() {
       }
     });
 
-    test('Inno compiler uses a waited child process', () {
-      final common = File('tool/dropbox_release_common.ps1').readAsStringSync();
-      expect(common, contains("'ISCC.exe'"));
-      expect(common, contains('Start-Process'));
-      expect(common, contains('-Wait'));
-      expect(common, contains('-PassThru'));
-    });
+    test(
+      'batch commands preserve URL arguments without child-process waits',
+      () {
+        final common = File(
+          'tool/dropbox_release_common.ps1',
+        ).readAsStringSync();
+        expect(common, contains("'ISCC.exe'"));
+        expect(common, contains('Start-Process'));
+        expect(common, contains('-Wait'));
+        expect(common, contains('-PassThru'));
+        expect(common, contains("@('.bat', '.cmd')"));
+        expect(common, contains(r'& $env:ComSpec /d /s /c $commandLine'));
+      },
+    );
   });
 }

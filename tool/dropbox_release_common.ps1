@@ -279,14 +279,20 @@ function Invoke-CheckedCommand {
 
     $extension = [IO.Path]::GetExtension($FilePath)
     $fileName = [IO.Path]::GetFileName($FilePath)
-    if (
-        $extension -in @('.bat', '.cmd') -or
-        $fileName.Equals('ISCC.exe', [StringComparison]::OrdinalIgnoreCase)
-    ) {
+    Write-Host "실행 시작: $fileName"
+    if ($extension -in @('.bat', '.cmd')) {
+        $quotedFilePath = '"' + $FilePath.Replace('"', '""') + '"'
+        $quotedArguments = @($Arguments | ForEach-Object {
+            '"' + $_.Replace('"', '""') + '"'
+        })
+        $commandLine = (@('call', $quotedFilePath) + $quotedArguments) -join ' '
+        & $env:ComSpec /d /s /c $commandLine
+        $exitCode = $LASTEXITCODE
+    }
+    elseif ($fileName.Equals('ISCC.exe', [StringComparison]::OrdinalIgnoreCase)) {
         $quotedArguments = @($Arguments | ForEach-Object {
             '"' + $_.Replace('"', '\"') + '"'
         })
-        Write-Host "실행 시작: $fileName"
         $process = Start-Process `
             -FilePath $FilePath `
             -ArgumentList $quotedArguments `
@@ -294,12 +300,12 @@ function Invoke-CheckedCommand {
             -Wait `
             -PassThru
         $exitCode = $process.ExitCode
-        Write-Host "실행 완료: $fileName (exitCode=$exitCode)"
     }
     else {
         & $FilePath @Arguments
         $exitCode = $LASTEXITCODE
     }
+    Write-Host "실행 완료: $fileName (exitCode=$exitCode)"
     if ($exitCode -ne 0) {
         throw "$FailureMessage (exitCode=$exitCode)"
     }
