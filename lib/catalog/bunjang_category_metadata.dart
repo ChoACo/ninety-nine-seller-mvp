@@ -24,6 +24,12 @@ class BunjangCategoryMetadata {
 class BunjangCategoryMetadataCatalog {
   const BunjangCategoryMetadataCatalog._();
 
+  /// Minimum confidence for accepting an enum-constrained category inference.
+  ///
+  /// A lower-confidence value stays visible for manual review but must not
+  /// trigger a second expensive pass over the same photos.
+  static const double minimumAutomaticConfidence = 0.75;
+
   static const Map<String, BunjangCategoryMetadata> byId =
       <String, BunjangCategoryMetadata>{
         // 여성의류 > 아우터
@@ -361,4 +367,134 @@ class BunjangCategoryMetadataCatalog {
 
   static BunjangCategoryMetadata? byCategoryId(String categoryId) =>
       byId[categoryId.trim()];
+
+  /// Keeps a model-selected gender while correcting an item-family mismatch
+  /// with the already recognized product type.
+  ///
+  /// The returned ID always comes from [byId]. Unknown source IDs and product
+  /// descriptions that do not contain a stable clothing keyword are not
+  /// guessed.
+  static String? reconcileWithRecognizedItem({
+    required String categoryId,
+    String? itemType,
+    String? categoryLabel,
+  }) {
+    final metadata = byCategoryId(categoryId);
+    if (metadata == null) return null;
+    final recognizedItem = itemType?.trim().isNotEmpty == true
+        ? itemType!
+        : categoryLabel ?? '';
+    final text = recognizedItem
+        .toLowerCase()
+        .replaceAll(RegExp(r'[_/]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (text.isEmpty) return metadata.categoryId;
+
+    String gendered(String family, String femaleId, String maleId) {
+      if (metadata.category == family) return metadata.categoryId;
+      return metadata.gender == '여성의류' ? femaleId : maleId;
+    }
+
+    String femaleOnly(String family, String femaleId) =>
+        metadata.category == family ? metadata.categoryId : femaleId;
+
+    bool hasAny(Iterable<String> values) =>
+        values.any((value) => text.contains(value));
+
+    if (hasAny(const ['패딩', 'puffer', 'down jacket', 'down coat'])) {
+      return gendered('아우터', '310300200', '320300300');
+    }
+    if (hasAny(const ['점퍼', '블루종', '바람막이', 'windbreaker', 'bomber'])) {
+      return gendered('아우터', '310300100', '320300200');
+    }
+    if (hasAny(const ['코트', 'overcoat', 'trench coat'])) {
+      return gendered('아우터', '310300300', '320300100');
+    }
+    if (hasAny(const ['가디건', 'cardigan'])) {
+      return gendered('아우터', '310300600', '320300600');
+    }
+    if (hasAny(const ['조끼', '베스트', ' vest'])) {
+      return gendered('아우터', '310300500', '320300500');
+    }
+    if (hasAny(const ['자켓', '재킷', ' jacket'])) {
+      return gendered('아우터', '310300400', '320300400');
+    }
+    if (hasAny(const ['후드티', '후드집업', 'hoodie', 'hooded'])) {
+      return gendered('상의', '310260700', '320210600');
+    }
+    if (hasAny(const ['맨투맨', 'sweatshirt'])) {
+      return gendered('상의', '310260600', '320210500');
+    }
+    if (hasAny(const ['니트', '스웨터', 'knit', 'sweater'])) {
+      return gendered('상의', '310260800', '320210700');
+    }
+    if (hasAny(const ['블라우스', 'blouse'])) {
+      return gendered('상의', '310260500', '320210400');
+    }
+    if (hasAny(const ['민소매', 'sleeveless', 'tank top'])) {
+      return gendered('상의', '310260300', '320210300');
+    }
+    if (hasAny(const ['긴팔 티', 'long-sleeve t', 'long sleeve t'])) {
+      return gendered('상의', '310260200', '320210200');
+    }
+    if (hasAny(const ['폴로', 'polo', '반팔 티', 't-shirt', 't shirt', ' tee'])) {
+      return gendered('상의', '310260100', '320210100');
+    }
+    if (hasAny(const ['셔츠', '남방', 'shirt'])) {
+      return gendered('상의', '310260400', '320210400');
+    }
+    if (hasAny(const ['청바지', '데님', 'jeans', 'denim'])) {
+      return gendered('바지', '310150080', '320120600');
+    }
+    if (hasAny(const ['반바지', '쇼츠', 'shorts'])) {
+      return gendered('바지', '310150090', '320120700');
+    }
+    if (hasAny(const ['조거', '트레이닝 바지', '트레이닝 팬츠', 'jogger'])) {
+      return gendered('바지', '310150040', '320120300');
+    }
+    if (hasAny(const ['레깅스', 'leggings'])) {
+      return gendered('바지', '310150070', '320120999');
+    }
+    if (hasAny(const ['슬랙스', 'slacks', 'trousers'])) {
+      return gendered('바지', '310150010', '320120200');
+    }
+    if (hasAny(const ['면바지', '치노', 'chino'])) {
+      return gendered('바지', '310150030', '320120100');
+    }
+    if (hasAny(const ['롱스커트', 'long skirt'])) {
+      return femaleOnly('치마', '310130030');
+    }
+    if (hasAny(const ['미디스커트', 'midi skirt'])) {
+      return femaleOnly('치마', '310130080');
+    }
+    if (hasAny(const ['미니스커트', 'mini skirt'])) {
+      return femaleOnly('치마', '310130040');
+    }
+    if (hasAny(const ['스커트', '치마', 'skirt'])) {
+      return femaleOnly('치마', '310130080');
+    }
+    if (hasAny(const ['롱원피스', 'long dress', 'maxi dress'])) {
+      return femaleOnly('원피스', '310120030');
+    }
+    if (hasAny(const ['미디원피스', 'midi dress'])) {
+      return femaleOnly('원피스', '310120110');
+    }
+    if (hasAny(const ['미니원피스', 'mini dress'])) {
+      return femaleOnly('원피스', '310120020');
+    }
+    if (hasAny(const ['원피스', ' dress'])) {
+      return femaleOnly('원피스', '310120110');
+    }
+    if (hasAny(const ['점프수트', 'jumpsuit'])) {
+      return gendered('점프수트', '310250', '320400');
+    }
+    if (hasAny(const ['정장 셋업', '수트 셋업', 'suit set'])) {
+      return gendered('셋업/세트', '310400100', '320500100');
+    }
+    if (hasAny(const ['셋업', '세트', 'set-up', 'tracksuit'])) {
+      return gendered('셋업/세트', '310400200', '320500200');
+    }
+    return metadata.categoryId;
+  }
 }

@@ -210,19 +210,36 @@ final class DirectOpenAiClient
       };
       if (reviewFields.isNotEmpty) {
         try {
+          final classificationOnly = _isClassificationOnlyReview(reviewFields);
+          final categoryResolution =
+              classificationOnly && reviewFields.contains('category_id');
+          final reviewModel = categoryResolution
+              ? recognitionReviewModel
+              : classificationOnly
+              ? recognitionModel.trim()
+              : recognitionReviewModel;
+          final reviewImageDetail = classificationOnly ? 'low' : 'high';
+          final reviewImages = _selectRecognitionReviewImages(
+            evidence: evidence,
+            fields: reviewFields,
+            images: images,
+          );
+          final reviewPhotoIds = reviewImages
+              .map((image) => image['photoId']! as String)
+              .toList(growable: false);
           final reviewRaw = await _recognitionResponse(
-            model: recognitionReviewModel,
+            model: reviewModel,
             prompt: _recognitionReviewPrompt(
               initialEvidence: evidence,
               fields: reviewFields,
             ),
-            images: images,
-            photoIds: photoIds,
-            imageDetail: 'high',
+            images: reviewImages,
+            photoIds: reviewPhotoIds,
+            imageDetail: reviewImageDetail,
             allowAutomaticRetry: false,
           );
           final reviewedEvidence = _structuredOutput(reviewRaw);
-          _validateRecognitionEnvelope(reviewedEvidence, images.length);
+          _validateRecognitionEnvelope(reviewedEvidence, reviewImages.length);
           finalEvidence = _mergeReviewedCoreFields(
             original: evidence,
             reviewed: reviewedEvidence,
@@ -230,7 +247,7 @@ final class DirectOpenAiClient
           );
           review = <String, Object?>{
             'performed': true,
-            'model': recognitionReviewModel,
+            'model': reviewModel,
             'promptVersion': _recognitionReviewPromptVersion,
             'fields': reviewFields,
             'usage': _usage(reviewRaw),
@@ -356,6 +373,7 @@ final class DirectOpenAiClient
     return _postResponses(<String, Object?>{
       'model': model,
       'store': false,
+      'reasoning': const <String, Object?>{'effort': 'low'},
       'input': <Object?>[
         <String, Object?>{
           'role': 'user',
@@ -376,6 +394,7 @@ final class DirectOpenAiClient
         },
       ],
       'text': <String, Object?>{
+        'verbosity': 'low',
         'format': <String, Object?>{
           'type': 'json_schema',
           'name': 'ninety_nine_recognition_evidence',
@@ -581,17 +600,11 @@ SellerAiGatewayException _openAiError(
 /// Keeps local support diagnostics useful without retaining a response body,
 /// request payload, credential, or photo data.
 String _safeOpenAiDiagnostic(Map<String, Object?> error) {
-  final type = error['type']?.toString().trim();
-  final code = error['code']?.toString().trim();
-  final message = error['message']
-      ?.toString()
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+  final type = redactSensitiveText(error['type']).trim();
+  final code = redactSensitiveText(error['code']).trim();
   final parts = <String>[
-    if (type != null && type.isNotEmpty) 'type=$type',
-    if (code != null && code.isNotEmpty) 'code=$code',
-    if (message != null && message.isNotEmpty)
-      'message=${message.length > 240 ? message.substring(0, 240) : message}',
+    if (type.isNotEmpty) 'type=$type',
+    if (code.isNotEmpty) 'code=$code',
   ];
   return parts.isEmpty ? 'OpenAI request was rejected.' : parts.join(' · ');
 }
@@ -720,13 +733,7 @@ $factsJson''';
 List<String> _ambiguousCoreFields(Map<String, Object?> evidence) {
   final fields = evidence['fields'];
   if (fields is! Map) return const <String>[];
-  const core = <String>[
-    'brand',
-    'model_number',
-    'item_type',
-    'label_size',
-    'recommended_size',
-  ];
+  const core = <String>['brand', 'item_type', 'label_size'];
   final result = <String>[];
   for (final name in core) {
     final observation = fields[name];
@@ -738,7 +745,6 @@ List<String> _ambiguousCoreFields(Map<String, Object?> evidence) {
     final confidence = observation['confidence'];
     if (status == 'unknown' ||
         status == 'conflict' ||
-        status == 'inferred' ||
         confidence is! num ||
         confidence < 0.85) {
       result.add(name);
@@ -749,12 +755,91 @@ List<String> _ambiguousCoreFields(Map<String, Object?> evidence) {
     if (observation is! Map ||
         observation['status'] == 'unknown' ||
         observation['status'] == 'conflict' ||
-        observation['confidence'] is! num ||
-        (observation['confidence'] as num) < 0.90) {
+        observation['confidence'] is! num) {
       result.add('category_id');
     }
   }
   return List<String>.unmodifiable(result);
+}
+
+bool _isClassificationOnlyReview(List<String> fields) {
+  const classificationFields = <String>{'item_type', 'category_id'};
+  return fields.isNotEmpty && fields.every(classificationFields.contains);
+}
+
+List<Map<String, Object?>> _selectRecognitionReviewImages({
+  required Map<String, Object?> evidence,
+  required List<String> fields,
+  required List<Map<String, Object?>> images,
+}) {
+  const maximumReviewImages = 3;
+  final available = <String, Map<String, Object?>>{
+    for (final image in images) image['photoId']! as String: image,
+  };
+  final selectedIds = <String>{};
+
+  void addPhotoId(Object? value) {
+    if (selectedIds.length >= maximumReviewImages || value is! String) return;
+    if (available.containsKey(value)) selectedIds.add(value);
+  }
+
+  final observations = evidence['fields'];
+  if (observations is Map) {
+    for (final field in fields) {
+      final observation = observations[field];
+      if (observation is! Map) continue;
+      final evidencePhotoIds = observation['evidence_photo_ids'];
+      if (evidencePhotoIds is List) {
+        for (final photoId in evidencePhotoIds) {
+          addPhotoId(photoId);
+        }
+      }
+      final candidates = observation['candidates'];
+      if (candidates is List) {
+        for (final candidate in candidates) {
+          if (candidate is! Map) continue;
+          final candidatePhotoIds = candidate['evidence_photo_ids'];
+          if (candidatePhotoIds is! List) continue;
+          for (final photoId in candidatePhotoIds) {
+            addPhotoId(photoId);
+          }
+        }
+      }
+    }
+  }
+
+  final relevantRoles = <String>{
+    for (final field in fields)
+      ...switch (field) {
+        'brand' => const <String>{'brandLabel'},
+        'model_number' => const <String>{'modelNumber', 'careLabel'},
+        'item_type' => const <String>{'front', 'back', 'detail'},
+        'label_size' => const <String>{'sizeLabel', 'careLabel'},
+        'category_id' => const <String>{'front', 'back', 'detail'},
+        _ => const <String>{},
+      },
+  };
+  final photoRoles = evidence['photo_roles'];
+  if (photoRoles is List && relevantRoles.isNotEmpty) {
+    for (final value in photoRoles) {
+      if (selectedIds.length >= maximumReviewImages || value is! Map) break;
+      final rolesValue = value['roles'];
+      final roles = rolesValue is List
+          ? rolesValue.map((role) => role.toString())
+          : <String>[if (value['role'] != null) value['role'].toString()];
+      if (roles.any(relevantRoles.contains)) addPhotoId(value['photo_id']);
+    }
+  }
+
+  if (selectedIds.isEmpty) {
+    for (final image in images) {
+      if (selectedIds.length >= maximumReviewImages) break;
+      addPhotoId(image['photoId']);
+    }
+  }
+  return List<Map<String, Object?>>.unmodifiable(
+    selectedIds.map((photoId) => available[photoId]!),
+  );
 }
 
 Map<String, Object?> _mergeReviewedCoreFields({

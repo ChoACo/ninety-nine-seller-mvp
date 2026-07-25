@@ -129,11 +129,12 @@ class _AdminScreenState extends State<AdminScreen> {
       );
       _showMessage('OpenAI API 연결을 확인했습니다.');
     } catch (error) {
+      final safeError = redactSensitiveText(error);
       await _credentialStore.recordConnectionResult(
         succeeded: false,
-        message: error.toString(),
+        message: safeError,
       );
-      _showMessage('OpenAI 연결 확인 실패: $error');
+      _showMessage('OpenAI 연결 확인 실패: $safeError');
     } finally {
       _reloadCredentialStatus();
       if (mounted) setState(() => _credentialBusy = false);

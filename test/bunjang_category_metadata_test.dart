@@ -23,6 +23,40 @@ void main() {
   });
 
   test(
+    'recognized item family corrects a mismatched model category in the same gender',
+    () {
+      expect(
+        BunjangCategoryMetadataCatalog.reconcileWithRecognizedItem(
+          categoryId: '310120030',
+          itemType: 'short-sleeve polo shirt',
+        ),
+        '310260100',
+      );
+      expect(
+        BunjangCategoryMetadataCatalog.reconcileWithRecognizedItem(
+          categoryId: '320300100',
+          itemType: '후드집업',
+        ),
+        '320210600',
+      );
+      expect(
+        BunjangCategoryMetadataCatalog.reconcileWithRecognizedItem(
+          categoryId: '320300100',
+          itemType: '분류할 수 없는 의류',
+        ),
+        '320300100',
+      );
+      expect(
+        BunjangCategoryMetadataCatalog.reconcileWithRecognizedItem(
+          categoryId: '999999999',
+          itemType: '폴로 셔츠',
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
     'every stored metadata ID is a category in the template catalog',
     () async {
       final catalog = await const BunjangCategoryCatalogLoader()

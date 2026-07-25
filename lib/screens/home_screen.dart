@@ -103,6 +103,7 @@ class _HomeScreenState extends _HomeStateBase
       onPickFolder: _pickFolder,
       onPickFiles: _pickImageFiles,
       onAnalyze: _analyze,
+      shopMode: _shopMode,
       saleProfile: _saleProfile,
       onSaleProfileChanged: _busy || _reanalysisBusy
           ? null

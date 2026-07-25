@@ -6,6 +6,9 @@ void main() {
   final directClient = File(
     'lib/services/direct_openai_client.dart',
   ).readAsStringSync();
+  final credentialStore = File(
+    'lib/services/openai_credential_store.dart',
+  ).readAsStringSync();
 
   group('직접 OpenAI AI 안전 계약', () {
     test('근거 없는 브랜드와 Free 사이즈를 만들지 않는다', () {
@@ -63,9 +66,6 @@ void main() {
       }
     }
     expect(violations, isEmpty, reason: violations.join('\n'));
-    final credentialStore = File(
-      'lib/services/openai_credential_store.dart',
-    ).readAsStringSync();
     expect(directClient, contains('fromCredentialStore'));
     expect(directClient, isNot(contains('NINETY_NINE_OPENAI_KEY')));
     expect(credentialStore, contains('ProtectedData]::Protect'));
@@ -79,6 +79,9 @@ void main() {
     final admin = File('lib/screens/admin_screen.dart').readAsStringSync();
     expect(panel, contains('obscureText: true'));
     expect(panel, isNot(contains('Icons.visibility')));
+    expect(panel, isNot(contains('maskedLabel')));
+    expect(panel, isNot(contains('저장된 키')));
+    expect(credentialStore, isNot(contains('lastFour')));
     expect(admin, isNot(contains('_openAiKeyController.text =')));
     expect(admin, contains('OpenAiCredentialWriter _credentialStore'));
     expect(admin, isNot(contains('_credentialStore.read()')));
@@ -86,6 +89,7 @@ void main() {
       admin,
       contains('_credentialStore.write(_openAiKeyController.text)'),
     );
+    expect(admin, contains('redactSensitiveText(error)'));
   });
 
   test('예전 고정 가격표 엔진은 소스에서 제거되어 있다', () {

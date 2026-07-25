@@ -38,7 +38,6 @@ abstract interface class OpenAiCredentialStore
 final class OpenAiCredentialMetadata {
   const OpenAiCredentialMetadata({
     required this.configured,
-    this.lastFour,
     this.changedAt,
     this.connectionSucceeded,
     this.connectionMessage,
@@ -46,17 +45,12 @@ final class OpenAiCredentialMetadata {
   });
 
   final bool configured;
-  final String? lastFour;
   final DateTime? changedAt;
   final bool? connectionSucceeded;
   final String? connectionMessage;
   final DateTime? connectionCheckedAt;
 
-  String get maskedLabel =>
-      configured && lastFour != null ? '•••• $lastFour' : '표시할 수 없음';
-
   Map<String, Object?> toJson() => <String, Object?>{
-    'lastFour': lastFour,
     'changedAt': changedAt?.toUtc().toIso8601String(),
     'connectionSucceeded': connectionSucceeded,
     'connectionMessage': connectionMessage,
@@ -71,7 +65,6 @@ final class OpenAiCredentialMetadata {
         DateTime.tryParse(json[key]?.toString() ?? '')?.toLocal();
     return OpenAiCredentialMetadata(
       configured: configured,
-      lastFour: _safeLastFour(json['lastFour']?.toString()),
       changedAt: date('changedAt'),
       connectionSucceeded: json['connectionSucceeded'] is bool
           ? json['connectionSucceeded']! as bool
@@ -164,11 +157,7 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
       if (await file.exists()) await file.delete();
       await temporary.rename(file.path);
       await _writeMetadata(
-        OpenAiCredentialMetadata(
-          configured: true,
-          lastFour: normalized.substring(normalized.length - 4),
-          changedAt: DateTime.now(),
-        ),
+        OpenAiCredentialMetadata(configured: true, changedAt: DateTime.now()),
       );
     } finally {
       if (await temporary.exists()) await temporary.delete();
@@ -185,7 +174,6 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     await _writeMetadata(
       OpenAiCredentialMetadata(
         configured: current.configured,
-        lastFour: current.lastFour,
         changedAt: current.changedAt,
         connectionSucceeded: succeeded,
         connectionMessage: _safeMetadataMessage(message),
@@ -229,15 +217,46 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
   }
 }
 
-String? _safeLastFour(String? value) {
-  final normalized = value?.trim() ?? '';
-  return RegExp(r'^[A-Za-z0-9_-]{4}$').hasMatch(normalized) ? normalized : null;
-}
-
 String? _safeMetadataMessage(String? value) {
-  final normalized = value?.replaceAll(RegExp(r'\s+'), ' ').trim() ?? '';
+  final normalized = redactSensitiveText(
+    value,
+  ).replaceAll(RegExp(r'\s+'), ' ').trim();
   if (normalized.isEmpty) return null;
   return normalized.length <= 160 ? normalized : normalized.substring(0, 160);
+}
+
+/// Removes credential-shaped values before text reaches UI, logs, or metadata.
+String redactSensitiveText(Object? value) {
+  var redacted = value?.toString() ?? '';
+  redacted = redacted.replaceAll(
+    RegExp(r'\bsk-[A-Za-z0-9_-]{8,}', caseSensitive: false),
+    'sk-***',
+  );
+  redacted = redacted.replaceAll(
+    RegExp(r'\bBearer\s+[^\s,;}\]]+', caseSensitive: false),
+    'Bearer ***',
+  );
+  for (final quote in <String>['"', "'"]) {
+    final escaped = RegExp.escape(quote);
+    redacted = redacted.replaceAllMapped(
+      RegExp(
+        '($escaped?(?:api[_-]?key|authorization|access[_-]?token|'
+        'refresh[_-]?token)$escaped?\\s*[:=]\\s*$escaped)'
+        '[^$escaped]*($escaped)',
+        caseSensitive: false,
+      ),
+      (match) => '${match.group(1)}***${match.group(2)}',
+    );
+  }
+  redacted = redacted.replaceAllMapped(
+    RegExp(
+      r'(\b(?:api[_-]?key|authorization|access[_-]?token|'
+      r'refresh[_-]?token)\b\s*[:=]\s*)([^,\r\n;&}]+)',
+      caseSensitive: false,
+    ),
+    (match) => '${match.group(1)}***',
+  );
+  return redacted;
 }
 
 String validateOpenAiApiKey(String value) {

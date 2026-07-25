@@ -224,6 +224,48 @@ class BunjangClothingSizeRules {
   }) {
     final categoryIdValue = categoryId(categorySmall, target: target);
     final allowed = options(categorySmall, categoryIdValue);
+    return _normalizeToOptions(
+      recommended: recommended,
+      label: label,
+      allowed: allowed,
+      usesBottomSizing: sizeColumn(categorySmall, categoryIdValue) == 4,
+      allowManualOther: allowManualOther,
+    );
+  }
+
+  /// Normalizes against the size column of an already confirmed category ID.
+  ///
+  /// This avoids mapping a detailed Bunjang category back through a generic
+  /// category label such as `상의` or `하의`. Unknown IDs stay unresolved.
+  static String normalizeForCategoryId({
+    required int categoryId,
+    required String categorySmall,
+    required String? recommended,
+    required String? label,
+    bool allowManualOther = false,
+  }) {
+    if (!standardCategoryIds.contains(categoryId) &&
+        !bottomCategoryIds.contains(categoryId) &&
+        !sportsCategoryIds.contains(categoryId)) {
+      return '';
+    }
+    final allowed = options(categorySmall, categoryId);
+    return _normalizeToOptions(
+      recommended: recommended,
+      label: label,
+      allowed: allowed,
+      usesBottomSizing: sizeColumn(categorySmall, categoryId) == 4,
+      allowManualOther: allowManualOther,
+    );
+  }
+
+  static String _normalizeToOptions({
+    required String? recommended,
+    required String? label,
+    required List<String> allowed,
+    required bool usesBottomSizing,
+    required bool allowManualOther,
+  }) {
     final recommendedValue = recommended ?? '';
     final labelValue = label ?? '';
 
@@ -239,7 +281,7 @@ class BunjangClothingSizeRules {
       if (allowed.contains(canonical)) {
         return canonical;
       }
-      if (categorySmall == '하의') {
+      if (usesBottomSizing) {
         final waistSize = _waistCentimetersToInches(source, allowed);
         if (waistSize != null) return waistSize;
       }

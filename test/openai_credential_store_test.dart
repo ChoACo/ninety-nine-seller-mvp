@@ -35,10 +35,11 @@ void main() {
         expect(await store.read(), apiKey);
         final metadata = await store.metadata();
         expect(metadata.configured, isTrue);
-        expect(metadata.lastFour, apiKey.substring(apiKey.length - 4));
-        expect(metadata.maskedLabel, startsWith('••••'));
         expect(metadata.changedAt, isNotNull);
 
+        await File(store.metadataPath).writeAsString(
+          '{"lastFour":"3456","changedAt":"2026-07-26T00:00:00Z"}',
+        );
         await store.recordConnectionResult(
           succeeded: true,
           message: 'OpenAI API 연결 성공',
@@ -51,6 +52,7 @@ void main() {
         expect(ciphertext, isNot(contains(apiKey)));
         final metadataText = await File(store.metadataPath).readAsString();
         expect(metadataText, isNot(contains(apiKey)));
+        expect(metadataText, isNot(contains('lastFour')));
 
         await store.delete();
         expect(await store.isConfigured(), isFalse);

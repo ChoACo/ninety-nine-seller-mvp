@@ -1,5 +1,6 @@
 import '../config/shop_mode.dart';
 import '../catalog/bunjang_category_metadata.dart';
+import '../models/bunjang_clothing_size_rules.dart';
 import '../models/product_draft.dart';
 import '../models/recognition/photo_quality.dart';
 import '../models/recognition/recognition_contracts.dart';
@@ -36,14 +37,37 @@ class GatewayProductDraftBuilder {
     );
     final itemType = _usableValue(evidence.itemType);
     final categoryLabel = _usableValue(evidence.categoryLabel);
-    final categoryId = _confirmedCategoryId(evidence.categoryId);
+    final recognizedCategoryId = _confirmedCategoryId(evidence.categoryId);
+    final categoryId =
+        shopMode == ShopMode.bunjang && recognizedCategoryId != null
+        ? BunjangCategoryMetadataCatalog.reconcileWithRecognizedItem(
+            categoryId: recognizedCategoryId,
+            itemType: itemType,
+            categoryLabel: categoryLabel,
+          )
+        : recognizedCategoryId;
     final categoryMetadata = categoryId == null
         ? null
         : BunjangCategoryMetadataCatalog.byId[categoryId];
     final generalCategory = categoryLabel ?? itemType ?? '';
     final labelSize = _usableValue(evidence.labelSize);
-    final recommendedSize = _usableValue(evidence.recommendedSize);
-    final target = _usableValue(evidence.target);
+    final recognizedRecommendedSize = _usableValue(evidence.recommendedSize);
+    final recognizedTarget = _usableValue(evidence.target);
+    final bunjangTarget = shopMode == ShopMode.bunjang
+        ? _targetFromMetadata(categoryMetadata)
+        : null;
+    final bunjangRecommendedSize =
+        shopMode == ShopMode.bunjang && categoryMetadata != null
+        ? _bunjangRecommendedSize(
+            categoryMetadata: categoryMetadata,
+            labelSize: evidence.labelSize,
+          )
+        : null;
+    final target = bunjangTarget ?? recognizedTarget;
+    final recommendedSize =
+        shopMode == ShopMode.bunjang && categoryMetadata != null
+        ? bunjangRecommendedSize
+        : recognizedRecommendedSize;
     final color = _usableValue(evidence.color);
     final material = _usableValue(evidence.material);
     final defects = _usableValue(evidence.defects);
@@ -55,6 +79,8 @@ class GatewayProductDraftBuilder {
       evidence: evidence,
       photoQuality: photoQuality,
       shopMode: shopMode,
+      confirmedCategoryId: categoryId,
+      bunjangRecommendedSize: bunjangRecommendedSize,
     );
     final title = _buildTitle([
       if (recommendedSize != null) '[$recommendedSize]',
@@ -148,10 +174,11 @@ List<String> _reviewReasons({
   required GatewayRecognitionEvidence evidence,
   required PhotoQualityReport photoQuality,
   required ShopMode shopMode,
+  required String? confirmedCategoryId,
+  required String? bunjangRecommendedSize,
 }) {
   final reasons = <String>[];
-  if (shopMode == ShopMode.bunjang &&
-      _confirmedCategoryId(evidence.categoryId) == null) {
+  if (shopMode == ShopMode.bunjang && confirmedCategoryId == null) {
     reasons.add('AUTO_DEFERRED: 확정 목록에서 세부 카테고리를 결정하지 못했습니다.');
   } else if (shopMode != ShopMode.bunjang &&
       !_isUsableAt(evidence.categoryLabel, 0.70)) {
@@ -160,26 +187,67 @@ List<String> _reviewReasons({
   if (!_isObservedAt(evidence.brand, 0.85)) {
     reasons.add('AUTO_DEFERRED: 브랜드 사진 근거가 부족합니다.');
   }
-  if (!_isObservedAt(evidence.labelSize, 0.85) ||
-      !_hasText(_usableValue(evidence.recommendedSize))) {
+  final hasSizeEvidence =
+      _isObservedAt(evidence.labelSize, 0.85) &&
+      (shopMode == ShopMode.bunjang
+          ? _hasText(bunjangRecommendedSize)
+          : _hasText(_usableValue(evidence.recommendedSize)));
+  if (!hasSizeEvidence) {
     reasons.add('AUTO_DEFERRED: 표기 사이즈와 등록 사이즈 근거가 부족합니다.');
   }
-  if (evidence.highRisk) {
+  if (shopMode == ShopMode.bunjang &&
+      evidence.authenticityConcern.value == true) {
+    reasons.add('AUTO_DEFERRED: 정품 우려가 있습니다.');
+  } else if (shopMode != ShopMode.bunjang && evidence.highRisk) {
     reasons.add('AUTO_DEFERRED: 고위험 브랜드 또는 정품 우려가 있습니다.');
   }
-  final unusablePhotos = photoQuality.results
-      .where((result) => !result.isUsableForRecognition)
+  final unreadablePhotos = photoQuality.results
+      .where(_hasRecognitionBlockingQualityIssue)
       .map(
         (result) =>
             '${result.photoId}: ${result.findings.map((finding) => finding.issue.name).join(', ')}',
       )
       .toList(growable: false);
-  if (unusablePhotos.isNotEmpty &&
-      unusablePhotos.length == photoQuality.results.length) {
-    reasons.add('AUTO_DEFERRED: 모든 사진의 품질 확인 ${unusablePhotos.join(' / ')}');
+  if (unreadablePhotos.isNotEmpty &&
+      unreadablePhotos.length == photoQuality.results.length) {
+    reasons.add(
+      'AUTO_DEFERRED: 모든 사진을 판독할 수 없습니다. '
+      '${unreadablePhotos.join(' / ')}',
+    );
   }
   reasons.add('시세 검색 결과가 아직 없어 자동 가격을 결정하지 못했습니다.');
   return List<String>.unmodifiable(reasons.toSet());
+}
+
+String? _targetFromMetadata(BunjangCategoryMetadata? metadata) {
+  return switch (metadata?.gender.trim()) {
+    '여성의류' => '여성',
+    '남성의류' => '남성',
+    _ => null,
+  };
+}
+
+String? _bunjangRecommendedSize({
+  required BunjangCategoryMetadata categoryMetadata,
+  required FieldObservation<String> labelSize,
+}) {
+  if (!_isObservedAt(labelSize, 0.85)) return null;
+  final categoryId = int.tryParse(categoryMetadata.categoryId);
+  if (categoryId == null) return null;
+  final normalized = BunjangClothingSizeRules.normalizeForCategoryId(
+    categoryId: categoryId,
+    categorySmall: categoryMetadata.category,
+    recommended: null,
+    label: labelSize.value,
+  );
+  return normalized.isEmpty ? null : normalized;
+}
+
+bool _hasRecognitionBlockingQualityIssue(PhotoQualityResult result) {
+  // The decoder's corrupt flag is an actual read failure. Blur, lighting,
+  // resolution, crop, rotation, glare, and duplication are heuristic warnings;
+  // usable AI evidence must not be discarded solely because of those warnings.
+  return result.hasIssue(PhotoQualityIssue.corrupt);
 }
 
 String? _confirmedCategoryId(FieldObservation<String> observation) {
@@ -187,7 +255,8 @@ String? _confirmedCategoryId(FieldObservation<String> observation) {
         ObservationStatus.observed,
         ObservationStatus.inferred,
       }.contains(observation.status) ||
-      observation.confidence < 0.90) {
+      observation.confidence <
+          BunjangCategoryMetadataCatalog.minimumAutomaticConfidence) {
     return null;
   }
   final value = observation.value?.trim();

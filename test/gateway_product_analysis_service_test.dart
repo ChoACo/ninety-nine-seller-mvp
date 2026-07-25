@@ -130,7 +130,11 @@ void main() {
       expect(first.single.marketTypical, 21900);
       expect(first.single.pricingSource, PricingSource.marketV2);
       expect(first.single.marketEvidence, contains('검증 출처 3개'));
-      expect(first.single.reviewRequired, isTrue, reason: '사진 품질 검수는 남아야 합니다.');
+      expect(
+        first.single.reviewRequired,
+        isFalse,
+        reason: '판독에 성공한 사진은 휴리스틱 품질 경고만으로 검수를 남기지 않습니다.',
+      );
       expect(gateway.runCalls, 1);
       expect(gateway.marketCalls, 1);
 
@@ -152,6 +156,78 @@ void main() {
       expect(second.single.price, 15900);
       expect(gateway.runCalls, 1);
       expect(gateway.marketCalls, 1);
+    } finally {
+      await repository.close();
+      if (await root.exists()) await root.delete(recursive: true);
+    }
+  });
+
+  test('번장은 웹 시세를 호출하지 않고 카테고리·상태·브랜드 단일 가격을 저장한다', () async {
+    final root = await Directory.systemTemp.createTemp(
+      'gateway-bunjang-anchor-',
+    );
+    final source = File('${root.path}${Platform.pathSeparator}source.png');
+    await _writeTestPng(source);
+    final repository = ProductRepository(
+      databasePathOverride: '${root.path}${Platform.pathSeparator}products.db',
+      databaseBackupDirectoryPathOverride:
+          '${root.path}${Platform.pathSeparator}backups',
+    );
+    final gateway = _FakeCombinedGateway(
+      responseFactory: () =>
+          _recognitionResponse(categoryId: '320210500', highRiskBrand: true),
+    );
+    final service = GatewayProductAnalysisService(
+      gatewayFactory: () => gateway,
+      managedMediaService: ManagedMediaService(
+        rootDirectoryOverride: Directory(
+          '${root.path}${Platform.pathSeparator}media',
+        ),
+      ),
+      imagePreprocessor: GatewayImagePreprocessor(
+        temporaryDirectoryProvider: () async =>
+            Directory('${root.path}${Platform.pathSeparator}prepared'),
+      ),
+      clock: () => DateTime.utc(2026, 7, 26, 9, 30),
+    );
+
+    try {
+      final first = await service.analyze(
+        [XFile(source.path)],
+        1,
+        shopMode: ShopMode.bunjang,
+        saleProfile: SaleProfile.clearance,
+        repository: repository,
+      );
+
+      expect(first.single.price, 17900);
+      expect(first.single.marketLow, 11900);
+      expect(first.single.marketTypical, 17900);
+      expect(first.single.marketHigh, 32900);
+      expect(first.single.pricingSource, PricingSource.bunjangAnchor);
+      expect(first.single.marketEvidence, contains('번장 단일 기준'));
+      expect(
+        first.single.reviewReason,
+        isNot(contains('고위험 브랜드')),
+        reason: '브랜드 분류 표식만으로 단독 가격을 막아서는 안 됩니다.',
+      );
+      expect(gateway.runCalls, 1);
+      expect(gateway.marketCalls, 0);
+      expect(
+        (await repository.listAnalysisJobs()).map((job) => job.stage),
+        isNot(contains('market')),
+      );
+
+      final second = await service.analyze(
+        [XFile(source.path)],
+        1,
+        shopMode: ShopMode.bunjang,
+        saleProfile: SaleProfile.general,
+        repository: repository,
+      );
+      expect(second.single.price, first.single.price);
+      expect(gateway.runCalls, 1);
+      expect(gateway.marketCalls, 0);
     } finally {
       await repository.close();
       if (await root.exists()) await root.delete(recursive: true);
@@ -645,6 +721,7 @@ final class _FakeCombinedGateway extends _FakeAnalysisGateway
   _FakeCombinedGateway({
     this.failFirstMarket = false,
     this.pauseSecondMarket = false,
+    super.responseFactory,
   });
 
   final bool failFirstMarket;
@@ -722,46 +799,51 @@ Map<String, Object?> _marketObservation(
   'reason': '브랜드와 품목 일치',
 };
 
-Map<String, Object?> _recognitionResponse({String? categoryId}) =>
-    <String, Object?>{
-      'jobId': 'server-job',
-      'result': <String, Object?>{
-        'kind': 'recognition',
-        'model': 'gpt-test',
-        'promptVersion': 'recognition-v1',
-        'serverConfigVersion': 'config-v1',
-        'evidence': <String, Object?>{
-          'schema_version': 1,
-          'fields': <String, Object?>{
-            'brand': _observed('Nike'),
-            'model_number': _unknown(),
-            'item_type': _observed('후드티'),
-            'target': _observed('남성'),
-            'color': _observed('검정'),
-            'pattern': _unknown(),
-            'material': _observed('면'),
-            'label_size': _observed('M'),
-            'recommended_size': _observed('M'),
-            'condition': _observed('사용감 있음'),
-            'defects': _unknown(),
-            'made_in': _unknown(),
-            'estimated_year': _unknown(),
-            'category_label': _observed('후드티'),
-            if (categoryId != null) 'category_id': _observed(categoryId),
-            'high_risk_brand': _unknown(),
-            'authenticity_concern': _unknown(),
-          },
-          'photo_roles': <Object?>[
-            <String, Object?>{
-              'photo_id': 'photo-0',
-              'role': 'front',
-              'confidence': 0.99,
-            },
-          ],
-        },
-        'usage': <String, Object?>{},
+Map<String, Object?> _recognitionResponse({
+  String? categoryId,
+  bool highRiskBrand = false,
+  bool authenticityConcern = false,
+}) => <String, Object?>{
+  'jobId': 'server-job',
+  'result': <String, Object?>{
+    'kind': 'recognition',
+    'model': 'gpt-test',
+    'promptVersion': 'recognition-v1',
+    'serverConfigVersion': 'config-v1',
+    'evidence': <String, Object?>{
+      'schema_version': 1,
+      'fields': <String, Object?>{
+        'brand': _observed('Nike'),
+        'model_number': _unknown(),
+        'item_type': _observed('후드티'),
+        'target': _observed('남성'),
+        'color': _observed('검정'),
+        'pattern': _unknown(),
+        'material': _observed('면'),
+        'label_size': _observed('M'),
+        'recommended_size': _observed('M'),
+        'condition': _observed('사용감 있음'),
+        'defects': _unknown(),
+        'made_in': _unknown(),
+        'estimated_year': _unknown(),
+        'category_label': _observed('후드티'),
+        if (categoryId != null) 'category_id': _observed(categoryId),
+        'high_risk_brand': highRiskBrand ? _observedBool(true) : _unknown(),
+        'authenticity_concern': authenticityConcern
+            ? _observedBool(true)
+            : _unknown(),
       },
-    };
+      'photo_roles': <Object?>[
+        <String, Object?>{
+          'photo_id': 'photo-0',
+          'role': 'front',
+          'confidence': 0.99,
+        },
+      ],
+    },
+    'usage': <String, Object?>{},
+  },
+};
 
 Map<String, Object?> _observed(String value) => <String, Object?>{
   'value': value,
@@ -769,6 +851,15 @@ Map<String, Object?> _observed(String value) => <String, Object?>{
   'status': 'observed',
   'evidence_photo_ids': <Object?>['photo-0'],
   'raw_text': value,
+  'candidates': <Object?>[],
+};
+
+Map<String, Object?> _observedBool(bool value) => <String, Object?>{
+  'value': value,
+  'confidence': 0.95,
+  'status': 'observed',
+  'evidence_photo_ids': <Object?>['photo-0'],
+  'raw_text': value.toString(),
   'candidates': <Object?>[],
 };
 

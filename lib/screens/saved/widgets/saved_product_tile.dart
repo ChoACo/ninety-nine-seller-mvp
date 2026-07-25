@@ -69,7 +69,11 @@ class SavedProductTile extends StatelessWidget {
           if (product.shopMode == ShopMode.bunjang &&
               product.hasAcceptedBunjangPrice)
             Text(
-              '${product.manualApproved ? '수동 승인 가격' : '검증된 시세'} · ${NumberFormat.decimalPattern('ko_KR').format(product.price)}원',
+              '${product.manualApproved
+                  ? '수동 승인 가격'
+                  : product.pricingSource == PricingSource.bunjangAnchor
+                  ? '번장 단일 기준 가격'
+                  : '검증된 시세'} · ${NumberFormat.decimalPattern('ko_KR').format(product.price)}원',
               style: Theme.of(context).textTheme.bodySmall,
             )
           else if (product.hasVerifiedSearchPrice)
