@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/screens/settings_screen.dart';
+import 'package:ninety_nine_seller_mvp/models/smart_grouping_settings.dart';
+import 'package:ninety_nine_seller_mvp/services/grouping_cache_service.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_connection_service.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
+import 'package:ninety_nine_seller_mvp/services/smart_grouping_settings_store.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets(
@@ -73,6 +77,64 @@ void main() {
     expect(store.lastConnectionMessage, contains('Bearer ***'));
     expect(find.textContaining(key), findsNothing);
   });
+
+  testWidgets('smart grouping settings are visible, saved, and cache clears', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final settingsStore = _MemorySettingsStore();
+    final cache = _MemoryGroupingCache();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SettingsScreen(
+          credentialStore: _MemoryCredentialStore(),
+          connectionChecker: const _SuccessfulConnectionChecker(),
+          smartGroupingSettingsStore: settingsStore,
+          groupingCache: cache,
+          checkForUpdatesOnStart: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('스마트 사진 분류'), findsOneWidget);
+    expect(find.text('세션당 최대 API 요청'), findsOneWidget);
+    expect(find.text('요청당 최대 경계'), findsOneWidget);
+    final localOnly = find.byKey(const Key('smart-local-only-toggle'));
+    await tester.ensureVisible(localOnly);
+    await tester.tap(localOnly);
+    await tester.pumpAndSettle();
+    expect(settingsStore.value.localOnly, isTrue);
+
+    final clear = find.byKey(const Key('clear-smart-grouping-cache-button'));
+    await tester.ensureVisible(clear);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(cache.clearCalls, 1);
+  });
+
+  test('smart grouping choices persist in shared preferences', () async {
+    SharedPreferences.setMockInitialValues({});
+    const store = SharedPreferencesSmartGroupingSettingsStore();
+    const expected = SmartGroupingSettings(
+      apiAssistEnabled: false,
+      maxApiRequests: 1,
+      maxBoundariesPerRequest: 2,
+      highResolutionReviewAllowed: true,
+      localOnly: true,
+    );
+    await store.save(expected);
+    final restored = await store.load();
+
+    expect(restored.apiAssistEnabled, isFalse);
+    expect(restored.maxApiRequests, 1);
+    expect(restored.maxBoundariesPerRequest, 2);
+    expect(restored.highResolutionReviewAllowed, isTrue);
+    expect(restored.localOnly, isTrue);
+  });
 }
 
 final class _MemoryCredentialStore implements OpenAiCredentialStore {
@@ -129,4 +191,31 @@ final class _LeakingConnectionChecker implements OpenAiConnectionChecker {
   Future<void> verify(String apiKey) async {
     throw StateError('Bearer $apiKey');
   }
+}
+
+final class _MemorySettingsStore implements SmartGroupingSettingsStore {
+  SmartGroupingSettings value = const SmartGroupingSettings();
+
+  @override
+  Future<SmartGroupingSettings> load() async => value;
+
+  @override
+  Future<void> save(SmartGroupingSettings settings) async {
+    value = settings;
+  }
+}
+
+final class _MemoryGroupingCache implements GroupingCache {
+  int clearCalls = 0;
+
+  @override
+  Future<void> clear() async {
+    clearCalls++;
+  }
+
+  @override
+  Future<CachedBoundaryDecision?> read(String key) async => null;
+
+  @override
+  Future<void> write(String key, CachedBoundaryDecision value) async {}
 }

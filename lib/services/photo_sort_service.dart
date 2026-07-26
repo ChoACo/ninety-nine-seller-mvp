@@ -8,7 +8,7 @@ class PhotoSortService {
   static final RegExp _captureNamePattern = RegExp(
     r'^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
   );
-  static final RegExp _numericBodyPattern = RegExp(r'^\d+$');
+  static final RegExp _digitsPattern = RegExp(r'\d+');
 
   List<PhotoAsset> sort(Iterable<PhotoAsset> photos) {
     final sorted = List<PhotoAsset>.of(photos);
@@ -81,7 +81,7 @@ class PhotoSortService {
   _SortKey _sortKey(PhotoAsset photo) {
     final stem = p.basenameWithoutExtension(photo.fileName);
     final captureMatch = _captureNamePattern.firstMatch(stem);
-    if (captureMatch != null) {
+    if (captureMatch != null && validCaptureTime(photo) != null) {
       return _SortKey(
         kind: _SortKeyKind.captureName,
         text: [
@@ -89,10 +89,14 @@ class PhotoSortService {
         ].join(),
       );
     }
-    if (_numericBodyPattern.hasMatch(stem)) {
+    final extractedDigits = _digitsPattern
+        .allMatches(stem)
+        .map((match) => match.group(0)!)
+        .join();
+    if (extractedDigits.isNotEmpty) {
       return _SortKey(
         kind: _SortKeyKind.numericBody,
-        text: _normalizeDigits(stem),
+        text: _normalizeDigits(extractedDigits),
       );
     }
     if (photo.modifiedAt != null) {

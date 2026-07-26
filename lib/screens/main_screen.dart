@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../models/photo_asset.dart';
 import '../models/product_photo_group.dart';
+import '../models/smart_grouping.dart';
+import '../models/smart_grouping_settings.dart';
+import '../services/hybrid_photo_grouping_service.dart';
 import '../services/openai_credential_store.dart';
 import '../services/photo_folder_service.dart';
 import '../services/photo_grouping_service.dart';
 import '../services/photo_sort_service.dart';
 import '../services/thumbnail_service.dart';
+import '../services/smart_grouping_settings_store.dart';
 import '../widgets/product_photo_group_card.dart';
 
 enum PhotoClassificationStatus {
@@ -30,6 +34,8 @@ class MainScreen extends StatefulWidget {
     this.sortService = const PhotoSortService(),
     this.groupingService = const PhotoGroupingService(),
     this.groupEditor = const PhotoGroupEditor(),
+    this.hybridGroupingService,
+    this.smartGroupingSettingsStore,
   });
 
   final PhotoFolderService? folderService;
@@ -37,6 +43,8 @@ class MainScreen extends StatefulWidget {
   final PhotoSortService sortService;
   final PhotoGroupingService groupingService;
   final PhotoGroupEditor groupEditor;
+  final HybridPhotoGroupingService? hybridGroupingService;
+  final SmartGroupingSettingsStore? smartGroupingSettingsStore;
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -45,6 +53,9 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   late final PhotoFolderService _folderService;
   late final PhotoThumbnailProvider _thumbnailProvider;
+  late final HybridPhotoGroupingService _hybridGroupingService;
+  late final SmartGroupingSettingsStore _smartGroupingSettingsStore;
+  late final bool _hybridEnabled;
   PhotoClassificationStatus _status =
       PhotoClassificationStatus.folderNotSelected;
   List<PhotoAsset> _sortedPhotos = const <PhotoAsset>[];
@@ -53,12 +64,20 @@ class _MainScreenState extends State<MainScreen> {
   String? _selectedFolderPath;
   String? _statusDetails;
   double _separationSeconds = 90;
+  SmartGroupingUsage _usage = const SmartGroupingUsage();
 
   @override
   void initState() {
     super.initState();
     _folderService = widget.folderService ?? const WindowsPhotoFolderService();
     _thumbnailProvider = widget.thumbnailProvider ?? ThumbnailService();
+    _hybridGroupingService =
+        widget.hybridGroupingService ?? HybridPhotoGroupingService();
+    _smartGroupingSettingsStore =
+        widget.smartGroupingSettingsStore ??
+        const SharedPreferencesSmartGroupingSettingsStore();
+    _hybridEnabled =
+        widget.hybridGroupingService != null || widget.folderService == null;
   }
 
   @override
@@ -105,7 +124,7 @@ class _MainScreenState extends State<MainScreen> {
         _status = PhotoClassificationStatus.grouping;
         _sortedPhotos = sorted;
       });
-      _classifySortedPhotos();
+      await _classifySortedPhotos();
     } on PhotoFolderException catch (error) {
       _setFolderFailure(error);
     } catch (error) {
@@ -113,17 +132,57 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  void _classifySortedPhotos() {
-    final groups = widget.groupingService.group(
-      _sortedPhotos,
-      separationThreshold: Duration(seconds: _separationSeconds.round()),
-    );
+  Future<void> _classifySortedPhotos() async {
+    if (_sortedPhotos.isEmpty) return;
+    if (mounted) {
+      setState(() => _status = PhotoClassificationStatus.grouping);
+    }
+    List<ProductPhotoGroup> groups;
+    var usage = const SmartGroupingUsage();
+    String? details;
+    if (!_hybridEnabled) {
+      groups = widget.groupingService.group(
+        _sortedPhotos,
+        separationThreshold: Duration(seconds: _separationSeconds.round()),
+      );
+      if (!mounted) return;
+      setState(() {
+        _groups = groups;
+        _usage = usage;
+        _status = _thumbnailFailures.isEmpty
+            ? PhotoClassificationStatus.complete
+            : PhotoClassificationStatus.thumbnailWarnings;
+        _statusDetails = null;
+      });
+      return;
+    }
+    try {
+      final settings = await _smartGroupingSettingsStore.load().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => const SmartGroupingSettings(localOnly: true),
+      );
+      final result = await _hybridGroupingService.group(
+        _sortedPhotos,
+        settings: settings,
+        separationThreshold: Duration(seconds: _separationSeconds.round()),
+      );
+      groups = result.groups;
+      usage = result.usage;
+    } on Object {
+      groups = widget.groupingService.group(
+        _sortedPhotos,
+        separationThreshold: Duration(seconds: _separationSeconds.round()),
+      );
+      details = '일부 로컬 이미지 특징을 읽지 못해 시간 간격 분류를 유지했습니다.';
+    }
+    if (!mounted) return;
     setState(() {
       _groups = groups;
+      _usage = usage;
       _status = _thumbnailFailures.isEmpty
           ? PhotoClassificationStatus.complete
           : PhotoClassificationStatus.thumbnailWarnings;
-      _statusDetails = null;
+      _statusDetails = details;
     });
   }
 
@@ -229,6 +288,24 @@ class _MainScreenState extends State<MainScreen> {
                 icon: Icons.inventory_2_outlined,
                 label: '상품 그룹 ${_groups.length}개',
               ),
+              if (_sortedPhotos.length > 1)
+                _SummaryChip(
+                  icon: Icons.memory_outlined,
+                  label:
+                      '로컬 확정 ${_usage.localBoundaries}개 · '
+                      '${(_usage.localRatio * 100).round()}%',
+                ),
+              if (_sortedPhotos.length > 1)
+                _SummaryChip(
+                  icon: Icons.cloud_outlined,
+                  label:
+                      'API ${_usage.apiRequests}회 · 경계 '
+                      '${_usage.apiSelectedBoundaries}개 · 이미지 '
+                      '${_usage.apiImages}장 · 캐시 절약 '
+                      '${_usage.cacheSavedRequests}회(${_usage.cacheHits}건) · '
+                      '제한 확인 ${_usage.apiLimitedBoundaries}개 · '
+                      '토큰 ${_usage.inputTokens}/${_usage.outputTokens}',
+                ),
               _StatusChip(status: _status),
             ],
           ),
@@ -281,8 +358,9 @@ class _MainScreenState extends State<MainScreen> {
             ],
           ),
           Text(
-            '인접 사진의 파일명 촬영 시각 차이가 기준을 넘으면 새 그룹을 시작합니다. '
-            '유효하지 않은 파일명 시각은 수정 시각을 사용합니다.',
+            '촬영 간격·파일명 연속성·색상·지각 해시·명도·채도·구도·사진 역할을 '
+            '로컬에서 먼저 판단하고, 애매한 경계만 설정된 한도 안에서 API로 검토합니다.'
+            '${_statusDetails == null ? '' : ' $_statusDetails'}',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.secondary,
             ),
