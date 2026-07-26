@@ -12,7 +12,7 @@ void main() {
       await tester.pumpWidget(NinetyNineSellerApp(themePreferenceStore: store));
       await tester.pumpAndSettle();
 
-      expect(find.text('메인 화면'), findsOneWidget);
+      expect(find.text('사진 폴더를 선택해 주세요'), findsOneWidget);
       expect(find.text('OpenAI API 키'), findsNothing);
       expect(find.byKey(const Key('main-navigation-tab')), findsOneWidget);
       expect(find.byKey(const Key('settings-navigation-tab')), findsOneWidget);
@@ -34,7 +34,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      Theme.of(tester.element(find.text('메인 화면'))).brightness,
+      Theme.of(tester.element(find.text('사진 폴더를 선택해 주세요'))).brightness,
       Brightness.light,
     );
     await tester.tap(find.byKey(const Key('dark-mode-toggle')));
@@ -43,7 +43,7 @@ void main() {
     expect(store.savedDarkMode, isTrue);
     expect(find.text('활성화됨'), findsOneWidget);
     expect(
-      Theme.of(tester.element(find.text('메인 화면'))).brightness,
+      Theme.of(tester.element(find.text('사진 폴더를 선택해 주세요'))).brightness,
       Brightness.dark,
     );
 
@@ -57,7 +57,7 @@ void main() {
 
     expect(find.text('활성화됨'), findsOneWidget);
     expect(
-      Theme.of(tester.element(find.text('메인 화면'))).brightness,
+      Theme.of(tester.element(find.text('사진 폴더를 선택해 주세요'))).brightness,
       Brightness.dark,
     );
   });
