@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('reference data retains exactly 54 confirmed full category paths', () {
+  test('reference data retains exactly 58 confirmed full category paths', () {
     final reference =
         jsonDecode(
               File(
@@ -14,11 +14,23 @@ void main() {
             as Map<String, Object?>;
     final categories = (reference['categories']! as List<Object?>)
         .cast<Map<String, Object?>>();
-    expect(reference['confirmedCount'], 54);
-    expect(categories, hasLength(54));
+    expect(reference['confirmedCount'], 58);
+    expect(categories, hasLength(58));
     expect(
       categories.map((entry) => entry['categoryId']).toSet(),
-      hasLength(54),
+      hasLength(58),
+    );
+    expect(
+      categories.singleWhere(
+        (entry) => entry['categoryId'] == '700600500',
+      )['displayPath'],
+      '남성의류 > 골프 > 골프 남성 의류',
+    );
+    expect(
+      categories.singleWhere(
+        (entry) => entry['categoryId'] == '700700200',
+      )['displayPath'],
+      '여성의류 > 등산 > 여성 등산복',
     );
     for (final entry in categories) {
       expect(entry.keys, {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "source": "user-confirmed-bunjang-clothing-category-metadata",
-  "confirmedCount": 54,
+  "confirmedCount": 58,
   "categories": [
     {"categoryId":"310300200","gender":"여성의류","category":"아우터","item":"패딩","displayPath":"여성의류 > 아우터 > 패딩"},
     {"categoryId":"310300100","gender":"여성의류","category":"아우터","item":"점퍼","displayPath":"여성의류 > 아우터 > 점퍼"},
@@ -56,6 +56,10 @@
     {"categoryId":"320400","gender":"남성의류","category":"점프수트","item":"점프수트","displayPath":"남성의류 > 점프수트 > 점프수트"},
     {"categoryId":"320500100","gender":"남성의류","category":"셋업/세트","item":"정장 셋업","displayPath":"남성의류 > 셋업/세트 > 정장 셋업"},
     {"categoryId":"320500200","gender":"남성의류","category":"셋업/세트","item":"트레이닝/스웨터 셋업","displayPath":"남성의류 > 셋업/세트 > 트레이닝/스웨터 셋업"},
-    {"categoryId":"320500999","gender":"남성의류","category":"셋업/세트","item":"기타 셋업/세트","displayPath":"남성의류 > 셋업/세트 > 기타 셋업/세트"}
+    {"categoryId":"320500999","gender":"남성의류","category":"셋업/세트","item":"기타 셋업/세트","displayPath":"남성의류 > 셋업/세트 > 기타 셋업/세트"},
+    {"categoryId":"700600500","gender":"남성의류","category":"골프","item":"골프 남성 의류","displayPath":"남성의류 > 골프 > 골프 남성 의류"},
+    {"categoryId":"700600400","gender":"여성의류","category":"골프","item":"골프 여성 의류","displayPath":"여성의류 > 골프 > 골프 여성 의류"},
+    {"categoryId":"700700100","gender":"남성의류","category":"등산","item":"남성 등산복","displayPath":"남성의류 > 등산 > 남성 등산복"},
+    {"categoryId":"700700200","gender":"여성의류","category":"등산","item":"여성 등산복","displayPath":"여성의류 > 등산 > 여성 등산복"}
   ]
 }
