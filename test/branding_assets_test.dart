@@ -7,35 +7,16 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test(
-    'supplied brand artwork is packaged for the application header',
-    () async {
-      for (final path in <String>[
-        'assets/branding/brand-banner-mobile.jpg',
-        'assets/branding/brand-banner-wide.png',
-        'assets/branding/brand-banner.png',
-        'assets/branding/app-icon.png',
-      ]) {
-        expect(File(path).existsSync(), isTrue, reason: path);
-      }
-
-      final banner = await _dimensions('assets/branding/brand-banner.png');
-      final icon = await _dimensions('assets/branding/app-icon.png');
-      expect(banner, (width: 1200, height: 320));
-      expect(icon, (width: 1024, height: 1024));
-
-      final homeSource = File(
-        'lib/screens/home_screen.dart',
-      ).readAsStringSync().replaceAll('\r\n', '\n');
-      expect(
-        homeSource,
-        contains(
-          "Image.asset(\n              'assets/branding/brand-banner.png'",
-        ),
-      );
-      expect(homeSource, contains("label: '나인티 나인 빈티지'"));
-    },
-  );
+  test('minimal settings branding retains the application icon', () async {
+    const path = 'assets/branding/app-icon.png';
+    expect(File(path).existsSync(), isTrue);
+    final icon = await _dimensions(path);
+    expect(icon, (width: 1024, height: 1024));
+    final settingsSource = File(
+      'lib/screens/settings_screen.dart',
+    ).readAsStringSync();
+    expect(settingsSource, contains("Image.asset(\n          '$path'"));
+  });
 
   test('Windows executable icon contains multiple DPI sizes', () {
     final iconBytes = File(
@@ -52,9 +33,10 @@ void main() {
       encodedSizes.add(encoded == 0 ? 256 : encoded);
     }
     expect(encodedSizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
-
-    final runnerResources = File('windows/runner/Runner.rc').readAsStringSync();
-    expect(runnerResources, contains('resources\\\\app_icon.ico'));
+    expect(
+      File('windows/runner/Runner.rc').readAsStringSync(),
+      contains('resources\\\\app_icon.ico'),
+    );
   });
 }
 

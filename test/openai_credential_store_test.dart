@@ -28,6 +28,8 @@ void main() {
         credentialPath: '${directory.path}\\openai_key.dpapi',
       );
       const apiKey = 'sk-local-test-abcdefghijklmnopqrstuvwxyz123456';
+      const replacementKey =
+          'sk-local-test-replacement-abcdefghijklmnopqrstuvwxyz123456';
       try {
         expect(await store.isConfigured(), isFalse);
         await store.write(apiKey);
@@ -36,6 +38,9 @@ void main() {
         final metadata = await store.metadata();
         expect(metadata.configured, isTrue);
         expect(metadata.changedAt, isNotNull);
+
+        await store.write(replacementKey);
+        expect(await store.read(), replacementKey);
 
         await File(store.metadataPath).writeAsString(
           '{"lastFour":"3456","changedAt":"2026-07-26T00:00:00Z"}',
@@ -50,8 +55,10 @@ void main() {
 
         final ciphertext = await File(store.credentialPath).readAsString();
         expect(ciphertext, isNot(contains(apiKey)));
+        expect(ciphertext, isNot(contains(replacementKey)));
         final metadataText = await File(store.metadataPath).readAsString();
         expect(metadataText, isNot(contains(apiKey)));
+        expect(metadataText, isNot(contains(replacementKey)));
         expect(metadataText, isNot(contains('lastFour')));
 
         await store.delete();

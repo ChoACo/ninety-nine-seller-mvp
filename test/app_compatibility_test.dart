@@ -1,0 +1,53 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ninety_nine_seller_mvp/config/app_config.dart';
+import 'package:ninety_nine_seller_mvp/services/app_update_service.dart';
+import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
+
+void main() {
+  test('version and build defaults match pubspec', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    final match = RegExp(
+      r'^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$',
+      multiLine: true,
+    ).firstMatch(pubspec)!;
+    expect(AppConfig.versionName, match.group(1));
+    expect(AppConfig.buildNumber, int.parse(match.group(2)!));
+  });
+
+  test('Windows names, paths, and installer filename remain compatible', () {
+    final installer = File('windows_installer.iss').readAsStringSync();
+    final runner = File('windows/runner/Runner.rc').readAsStringSync();
+    expect(AppConfig.installerFileName, AppUpdateService.installerFileName);
+    expect(installer, contains('NinetyNineSellerSetup'));
+    expect(installer, contains('NinetyNineSeller'));
+    expect(installer, contains(AppConfig.executableName));
+    expect(runner, contains(AppConfig.executableName));
+    expect(
+      WindowsDpapiOpenAiCredentialStore.defaultCredentialPath(),
+      contains('NinetyNineSeller'),
+    );
+  });
+
+  test(
+    'updater retains manifest, log, verification, install and restart steps',
+    () {
+      final source = File(
+        'lib/services/app_update_service.dart',
+      ).readAsStringSync();
+      for (final marker in <String>[
+        'NinetyNineSeller Update Manifest v2',
+        'Ed25519().verify',
+        r'$actualSize -ne $expectedSize',
+        'Get-FileHash',
+        'NinetyNineSellerSetup.exe.partial',
+        r'$logDirectory',
+        r'$installerProcess = Start-Process',
+        r'Start-Process -FilePath $currentExecutablePath',
+      ]) {
+        expect(source, contains(marker), reason: marker);
+      }
+    },
+  );
+}
