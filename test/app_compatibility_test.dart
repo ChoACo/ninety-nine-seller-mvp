@@ -19,11 +19,17 @@ void main() {
   test('Windows names, paths, and installer filename remain compatible', () {
     final installer = File('windows_installer.iss').readAsStringSync();
     final runner = File('windows/runner/Runner.rc').readAsStringSync();
+    final main = File('windows/runner/main.cpp').readAsStringSync();
+    expect(AppConfig.appName, '밴드용 판매기');
+    expect(AppConfig.displayName, '밴드용 판매기');
     expect(AppConfig.installerFileName, AppUpdateService.installerFileName);
     expect(installer, contains('NinetyNineSellerSetup'));
     expect(installer, contains('NinetyNineSeller'));
     expect(installer, contains(AppConfig.executableName));
     expect(runner, contains(AppConfig.executableName));
+    expect(runner, contains('밴드용 판매기'));
+    expect(main, contains(r'L"\uBC34\uB4DC\uC6A9 \uD310\uB9E4\uAE30"'));
+    expect(installer, contains('#define MyAppName "밴드용 판매기"'));
     expect(
       WindowsDpapiOpenAiCredentialStore.defaultCredentialPath(),
       contains('NinetyNineSeller'),

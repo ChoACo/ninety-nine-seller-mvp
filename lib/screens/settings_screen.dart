@@ -3,12 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../config/app_config.dart';
-import '../models/smart_grouping_settings.dart';
+import '../config/hybrid_boundary_config.dart';
+import '../config/product_auto_fill_config.dart';
 import '../services/app_update_service.dart';
-import '../services/grouping_cache_service.dart';
 import '../services/openai_connection_service.dart';
 import '../services/openai_credential_store.dart';
-import '../services/smart_grouping_settings_store.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -16,8 +15,6 @@ class SettingsScreen extends StatefulWidget {
     this.credentialStore,
     this.connectionChecker,
     this.updateService,
-    this.smartGroupingSettingsStore,
-    this.groupingCache,
     this.exitForUpdate,
     this.checkForUpdatesOnStart = true,
   });
@@ -25,8 +22,6 @@ class SettingsScreen extends StatefulWidget {
   final OpenAiCredentialStore? credentialStore;
   final OpenAiConnectionChecker? connectionChecker;
   final AppUpdateService? updateService;
-  final SmartGroupingSettingsStore? smartGroupingSettingsStore;
-  final GroupingCache? groupingCache;
   final VoidCallback? exitForUpdate;
   final bool checkForUpdatesOnStart;
 
@@ -39,15 +34,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final OpenAiCredentialStore _credentialStore;
   late final OpenAiConnectionChecker _connectionChecker;
   late final AppUpdateService _updateService;
-  late final SmartGroupingSettingsStore _smartGroupingSettingsStore;
-  late final GroupingCache _groupingCache;
   late Future<OpenAiCredentialMetadata> _credentialMetadata;
   AppUpdateManifest? _availableUpdate;
   String _updateStatus = '업데이트를 확인하지 않았습니다.';
   bool _credentialBusy = false;
   bool _updateBusy = false;
-  SmartGroupingSettings _smartSettings = const SmartGroupingSettings();
-  bool _smartSettingsBusy = true;
 
   @override
   void initState() {
@@ -56,40 +47,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         widget.credentialStore ?? WindowsDpapiOpenAiCredentialStore();
     _connectionChecker = widget.connectionChecker ?? OpenAiConnectionService();
     _updateService = widget.updateService ?? AppConfig.createUpdateService();
-    _smartGroupingSettingsStore =
-        widget.smartGroupingSettingsStore ??
-        const SharedPreferencesSmartGroupingSettingsStore();
-    _groupingCache = widget.groupingCache ?? GroupingCacheService();
     _credentialMetadata = _credentialStore.metadata();
-    _loadSmartSettings();
     if (widget.checkForUpdatesOnStart) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _checkForUpdate(automatic: true);
       });
     }
-  }
-
-  Future<void> _loadSmartSettings() async {
-    final settings = await _smartGroupingSettingsStore.load();
-    if (!mounted) return;
-    setState(() {
-      _smartSettings = settings;
-      _smartSettingsBusy = false;
-    });
-  }
-
-  Future<void> _saveSmartSettings(SmartGroupingSettings settings) async {
-    setState(() {
-      _smartSettings = settings;
-      _smartSettingsBusy = true;
-    });
-    await _smartGroupingSettingsStore.save(settings);
-    if (mounted) setState(() => _smartSettingsBusy = false);
-  }
-
-  Future<void> _clearGroupingCache() async {
-    await _groupingCache.clear();
-    _showMessage('사진 분류 캐시를 삭제했습니다.');
   }
 
   @override
@@ -262,7 +225,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('NinetyNineSeller 설정')),
+      appBar: AppBar(title: const Text('밴드용 판매기 설정')),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
@@ -273,94 +236,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 20),
               _buildCredentialCard(context),
               const SizedBox(height: 16),
-              _buildSmartGroupingCard(context),
-              const SizedBox(height: 16),
               _buildUpdateCard(context),
               const SizedBox(height: 16),
               _buildAppInfoCard(context),
             ],
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSmartGroupingCard(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('스마트 사진 분류', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 4),
-            const Text('명확한 경계는 로컬에서 처리하고 애매한 경계만 API로 검토합니다.'),
-            const SizedBox(height: 12),
-            SwitchListTile(
-              key: const Key('smart-api-assist-toggle'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('스마트 API 보조'),
-              value: _smartSettings.apiAssistEnabled,
-              onChanged: _smartSettingsBusy
-                  ? null
-                  : (value) => _saveSmartSettings(
-                      _smartSettings.copyWith(apiAssistEnabled: value),
-                    ),
-            ),
-            SwitchListTile(
-              key: const Key('smart-local-only-toggle'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('로컬 전용'),
-              subtitle: const Text('활성화하면 어떤 사진도 API로 보내지 않습니다.'),
-              value: _smartSettings.localOnly,
-              onChanged: _smartSettingsBusy
-                  ? null
-                  : (value) => _saveSmartSettings(
-                      _smartSettings.copyWith(localOnly: value),
-                    ),
-            ),
-            _SettingsDropdown(
-              key: const Key('smart-max-requests'),
-              label: '세션당 최대 API 요청',
-              value: _smartSettings.maxApiRequests,
-              values: const [0, 1, 2, 3],
-              enabled: !_smartSettingsBusy,
-              onChanged: (value) => _saveSmartSettings(
-                _smartSettings.copyWith(maxApiRequests: value),
-              ),
-            ),
-            _SettingsDropdown(
-              key: const Key('smart-max-boundaries'),
-              label: '요청당 최대 경계',
-              value: _smartSettings.maxBoundariesPerRequest,
-              values: const [1, 2, 3, 4, 5],
-              enabled: !_smartSettingsBusy,
-              onChanged: (value) => _saveSmartSettings(
-                _smartSettings.copyWith(maxBoundariesPerRequest: value),
-              ),
-            ),
-            SwitchListTile(
-              key: const Key('smart-high-resolution-toggle'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('고해상도 수동 재검토 허용'),
-              subtitle: const Text('자동 요청에는 항상 저해상도만 사용합니다.'),
-              value: _smartSettings.highResolutionReviewAllowed,
-              onChanged: _smartSettingsBusy
-                  ? null
-                  : (value) => _saveSmartSettings(
-                      _smartSettings.copyWith(
-                        highResolutionReviewAllowed: value,
-                      ),
-                    ),
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              key: const Key('clear-smart-grouping-cache-button'),
-              onPressed: _clearGroupingCache,
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('분류 캐시 삭제'),
-            ),
-          ],
         ),
       ),
     );
@@ -400,6 +280,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('OpenAI API 키', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text(
+              '사진 경계 확인과 상품 카테고리·사이즈·태그·설명 자동 입력에만 사용합니다. '
+              '상품 가격 검색이나 가격 산정에는 사용하지 않습니다.\n'
+              '경계 모델: ${HybridBoundaryConfig.model} · '
+              '상품 자동 입력 모델: ${ProductAutoFillConfig.model}',
+            ),
             const SizedBox(height: 8),
             FutureBuilder<OpenAiCredentialMetadata>(
               future: _credentialMetadata,
@@ -516,44 +403,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _SettingsDropdown extends StatelessWidget {
-  const _SettingsDropdown({
-    super.key,
-    required this.label,
-    required this.value,
-    required this.values,
-    required this.enabled,
-    required this.onChanged,
-  });
-
-  final String label;
-  final int value;
-  final List<int> values;
-  final bool enabled;
-  final ValueChanged<int> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(child: Text(label)),
-        DropdownButton<int>(
-          value: value,
-          onChanged: enabled
-              ? (next) {
-                  if (next != null) onChanged(next);
-                }
-              : null,
-          items: [
-            for (final option in values)
-              DropdownMenuItem(value: option, child: Text('$option')),
-          ],
-        ),
-      ],
     );
   }
 }

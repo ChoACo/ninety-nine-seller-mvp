@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/photo_asset.dart';
+import 'photo_sort_service.dart';
 
 enum PhotoFolderFailureKind { permissionDenied, folderMissing, unreadable }
 
@@ -26,6 +27,7 @@ abstract interface class PhotoFolderService {
 final class WindowsPhotoFolderService implements PhotoFolderService {
   const WindowsPhotoFolderService({
     this._channel = const MethodChannel('ninety_nine/folder_selector'),
+    this._sortService = const PhotoSortService(),
   });
 
   static const Set<String> supportedExtensions = <String>{
@@ -36,6 +38,7 @@ final class WindowsPhotoFolderService implements PhotoFolderService {
   };
 
   final MethodChannel _channel;
+  final PhotoSortService _sortService;
 
   @override
   Future<String?> selectFolder() async {
@@ -72,12 +75,15 @@ final class WindowsPhotoFolderService implements PhotoFolderService {
         if (entity is! File) continue;
         final extension = p.extension(entity.path).toLowerCase();
         if (!supportedExtensions.contains(extension)) continue;
-        final stat = await entity.stat();
+        final fileName = p.basename(entity.path);
+        final modifiedAt = _sortService.hasNumericSequenceName(fileName)
+            ? null
+            : (await entity.stat()).modified;
         photos.add(
           PhotoAsset(
             path: entity.path,
-            fileName: p.basename(entity.path),
-            modifiedAt: stat.modified,
+            fileName: fileName,
+            modifiedAt: modifiedAt,
           ),
         );
       }

@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/photo_asset.dart';
 import '../services/thumbnail_service.dart';
 
-enum PhotoTileAction { splitBefore, moveToPrevious, moveToNext }
+enum PhotoTileAction { splitBefore, moveToPrevious, moveToNext, removeFromList }
 
 class PhotoThumbnailTile extends StatefulWidget {
   const PhotoThumbnailTile({
@@ -110,30 +110,32 @@ class _PhotoThumbnailTileState extends State<PhotoThumbnailTile> {
                       ),
                     ),
                   ),
-                  if (widget.canSplitBefore ||
-                      widget.canMoveToPrevious ||
-                      widget.canMoveToNext)
-                    PopupMenuButton<PhotoTileAction>(
-                      tooltip: '사진 그룹 수정',
-                      onSelected: widget.onAction,
-                      itemBuilder: (context) => [
-                        if (widget.canSplitBefore)
-                          const PopupMenuItem(
-                            value: PhotoTileAction.splitBefore,
-                            child: Text('이 사진 앞에서 그룹 나누기'),
-                          ),
-                        if (widget.canMoveToPrevious)
-                          const PopupMenuItem(
-                            value: PhotoTileAction.moveToPrevious,
-                            child: Text('이전 그룹으로 이동'),
-                          ),
-                        if (widget.canMoveToNext)
-                          const PopupMenuItem(
-                            value: PhotoTileAction.moveToNext,
-                            child: Text('다음 그룹으로 이동'),
-                          ),
-                      ],
-                    ),
+                  PopupMenuButton<PhotoTileAction>(
+                    tooltip: '사진 그룹 수정',
+                    onSelected: widget.onAction,
+                    itemBuilder: (context) => [
+                      if (widget.canSplitBefore)
+                        const PopupMenuItem(
+                          value: PhotoTileAction.splitBefore,
+                          child: Text('이 사진 앞에서 그룹 나누기'),
+                        ),
+                      if (widget.canMoveToPrevious)
+                        const PopupMenuItem(
+                          value: PhotoTileAction.moveToPrevious,
+                          child: Text('이전 그룹으로 이동'),
+                        ),
+                      if (widget.canMoveToNext)
+                        const PopupMenuItem(
+                          value: PhotoTileAction.moveToNext,
+                          child: Text('다음 그룹으로 이동'),
+                        ),
+                      const PopupMenuDivider(),
+                      const PopupMenuItem(
+                        value: PhotoTileAction.removeFromList,
+                        child: Text('현재 목록에서 사진 제외'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),

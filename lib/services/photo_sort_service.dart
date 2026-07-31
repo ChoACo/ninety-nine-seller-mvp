@@ -23,7 +23,6 @@ class PhotoSortService {
     if (kindComparison != 0) return kindComparison;
 
     final keyComparison = switch (leftKey.kind) {
-      _SortKeyKind.captureName => leftKey.text.compareTo(rightKey.text),
       _SortKeyKind.numericBody => _compareDigitStrings(
         leftKey.text,
         rightKey.text,
@@ -78,25 +77,36 @@ class PhotoSortService {
     return value;
   }
 
+  String? numericSequence(PhotoAsset photo) {
+    final stem = p.basenameWithoutExtension(photo.fileName);
+    final extractedDigits = _digitsPattern
+        .allMatches(stem)
+        .map((match) => match.group(0)!)
+        .join();
+    return extractedDigits.isEmpty ? null : _normalizeDigits(extractedDigits);
+  }
+
+  bool hasNumericSequenceName(String fileName) {
+    final stem = p.basenameWithoutExtension(fileName);
+    return _digitsPattern.hasMatch(stem);
+  }
+
   _SortKey _sortKey(PhotoAsset photo) {
     final stem = p.basenameWithoutExtension(photo.fileName);
     final captureMatch = _captureNamePattern.firstMatch(stem);
     if (captureMatch != null && validCaptureTime(photo) != null) {
       return _SortKey(
-        kind: _SortKeyKind.captureName,
+        kind: _SortKeyKind.numericBody,
         text: [
           for (var index = 1; index <= 6; index++) captureMatch.group(index)!,
         ].join(),
       );
     }
-    final extractedDigits = _digitsPattern
-        .allMatches(stem)
-        .map((match) => match.group(0)!)
-        .join();
-    if (extractedDigits.isNotEmpty) {
+    final numericSequenceValue = numericSequence(photo);
+    if (numericSequenceValue != null) {
       return _SortKey(
         kind: _SortKeyKind.numericBody,
-        text: _normalizeDigits(extractedDigits),
+        text: numericSequenceValue,
       );
     }
     if (photo.modifiedAt != null) {
@@ -120,7 +130,7 @@ class PhotoSortService {
   }
 }
 
-enum _SortKeyKind { captureName, numericBody, modifiedAt, fileName }
+enum _SortKeyKind { numericBody, modifiedAt, fileName }
 
 class _SortKey {
   const _SortKey({required this.kind, this.text = '', this.modifiedAt});

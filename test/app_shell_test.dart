@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets(
-    'main is the default screen and settings opens from the left tab',
+    'main is default and product, Excel, settings tabs open from the left',
     (tester) async {
       final store = _MemoryThemePreferenceStore();
       await tester.pumpWidget(NinetyNineSellerApp(themePreferenceStore: store));
@@ -15,12 +15,30 @@ void main() {
       expect(find.text('사진 폴더를 선택해 주세요'), findsOneWidget);
       expect(find.text('OpenAI API 키'), findsNothing);
       expect(find.byKey(const Key('main-navigation-tab')), findsOneWidget);
+      expect(
+        find.byKey(const Key('product-analysis-navigation-tab')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('excel-export-navigation-tab')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('settings-navigation-tab')), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('product-analysis-navigation-tab')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('확인할 상품이 없습니다'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('excel-export-navigation-tab')));
+      await tester.pumpAndSettle();
+      expect(find.text('번개장터 엑셀 양식'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('settings-navigation-tab')));
       await tester.pumpAndSettle();
 
-      expect(find.text('NinetyNineSeller 설정'), findsOneWidget);
+      expect(find.text('밴드용 판매기 설정'), findsOneWidget);
       expect(find.text('OpenAI API 키'), findsOneWidget);
       expect(find.text('메인 화면'), findsNothing);
     },

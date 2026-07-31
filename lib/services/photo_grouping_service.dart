@@ -197,6 +197,91 @@ class PhotoGroupEditor {
     );
   }
 
+  List<ProductPhotoGroup> movePhoto({
+    required List<ProductPhotoGroup> groups,
+    required int sourceGroupIndex,
+    required int sourcePhotoIndex,
+    required int targetGroupIndex,
+    required int targetPhotoIndex,
+  }) {
+    if (sourceGroupIndex < 0 ||
+        sourceGroupIndex >= groups.length ||
+        targetGroupIndex < 0 ||
+        targetGroupIndex >= groups.length) {
+      return groups;
+    }
+    final source = groups[sourceGroupIndex];
+    if (sourcePhotoIndex < 0 || sourcePhotoIndex >= source.photos.length) {
+      return groups;
+    }
+    final photo = source.photos[sourcePhotoIndex];
+    final updated = [
+      for (final group in groups)
+        group.copyWith(photos: List<PhotoAsset>.of(group.photos)),
+    ];
+    final sourcePhotos = List<PhotoAsset>.of(updated[sourceGroupIndex].photos)
+      ..removeAt(sourcePhotoIndex);
+    var adjustedTargetGroup = targetGroupIndex;
+    var adjustedTargetIndex = targetPhotoIndex;
+    if (sourceGroupIndex == targetGroupIndex &&
+        sourcePhotoIndex < targetPhotoIndex) {
+      adjustedTargetIndex--;
+    }
+    if (sourcePhotos.isEmpty) {
+      updated.removeAt(sourceGroupIndex);
+      if (sourceGroupIndex < targetGroupIndex) adjustedTargetGroup--;
+    } else {
+      updated[sourceGroupIndex] = _manualGroup(
+        source,
+        photos: sourcePhotos,
+        idSuffix: 'drag-source',
+        reason: '사용자가 사진을 드래그하여 이동',
+      );
+    }
+    if (adjustedTargetGroup < 0 || adjustedTargetGroup >= updated.length) {
+      return groups;
+    }
+    final destination = updated[adjustedTargetGroup];
+    final destinationPhotos = List<PhotoAsset>.of(destination.photos);
+    adjustedTargetIndex = adjustedTargetIndex.clamp(
+      0,
+      destinationPhotos.length,
+    );
+    destinationPhotos.insert(adjustedTargetIndex, photo);
+    updated[adjustedTargetGroup] = _manualGroup(
+      destination,
+      photos: destinationPhotos,
+      idSuffix: 'drag-target',
+      reason: sourceGroupIndex == targetGroupIndex
+          ? '사용자가 같은 상품 안에서 사진 순서를 변경'
+          : '사용자가 사진을 다른 상품으로 이동',
+    );
+    return _normalizeAndValidate(updated, groups);
+  }
+
+  List<ProductPhotoGroup> removePhotoFromList(
+    List<ProductPhotoGroup> groups, {
+    required int groupIndex,
+    required int photoIndex,
+  }) {
+    if (groupIndex < 0 || groupIndex >= groups.length) return groups;
+    final source = groups[groupIndex];
+    if (photoIndex < 0 || photoIndex >= source.photos.length) return groups;
+    final remaining = List<PhotoAsset>.of(source.photos)..removeAt(photoIndex);
+    final updated = List<ProductPhotoGroup>.of(groups);
+    if (remaining.isEmpty) {
+      updated.removeAt(groupIndex);
+    } else {
+      updated[groupIndex] = _manualGroup(
+        source,
+        photos: remaining,
+        idSuffix: 'list-delete',
+        reason: '사용자가 현재 분류 목록에서 사진을 제외',
+      );
+    }
+    return _normalize(updated);
+  }
+
   List<ProductPhotoGroup> _move(
     List<ProductPhotoGroup> groups, {
     required int sourceGroupIndex,
@@ -252,6 +337,26 @@ class PhotoGroupEditor {
       for (var index = 0; index < groups.length; index++)
         groups[index].copyWith(displayOrder: index + 1),
     ]);
+  }
+
+  List<ProductPhotoGroup> _normalizeAndValidate(
+    List<ProductPhotoGroup> updated,
+    List<ProductPhotoGroup> original,
+  ) {
+    final expected = <String>{
+      for (final group in original)
+        for (final photo in group.photos) photo.path,
+    };
+    final actual = <String>[
+      for (final group in updated)
+        for (final photo in group.photos) photo.path,
+    ];
+    if (actual.length != expected.length ||
+        actual.toSet().length != actual.length ||
+        !expected.containsAll(actual)) {
+      return original;
+    }
+    return _normalize(updated);
   }
 }
 

@@ -6,7 +6,7 @@
   #define MyAppBuild "1"
 #endif
 
-#define MyAppName "Ninety Nine Seller"
+#define MyAppName "밴드용 판매기"
 #define MyAppPublisher "Ninety Nine"
 #define MyAppExeName "ninety_nine_seller_mvp.exe"
 #define MyAppFullVersion MyAppVersion + "." + MyAppBuild

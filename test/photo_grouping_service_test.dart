@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/models/photo_asset.dart';
 import 'package:ninety_nine_seller_mvp/models/product_photo_group.dart';
@@ -136,6 +138,68 @@ void main() {
       '20260714_161200.jpg',
       '20260714_161210.jpg',
     ]);
+  });
+
+  test('drag-style moves preserve every photo exactly once', () {
+    final original = grouping.group([
+      _photo('20260714_161000.jpg'),
+      _photo('20260714_161010.jpg'),
+      _photo('20260714_161200.jpg'),
+      _photo('20260714_161210.jpg'),
+    ]);
+
+    final reordered = editor.movePhoto(
+      groups: original,
+      sourceGroupIndex: 0,
+      sourcePhotoIndex: 0,
+      targetGroupIndex: 0,
+      targetPhotoIndex: 2,
+    );
+    expect(reordered.first.photos.map((photo) => photo.fileName), [
+      '20260714_161010.jpg',
+      '20260714_161000.jpg',
+    ]);
+
+    final moved = editor.movePhoto(
+      groups: reordered,
+      sourceGroupIndex: 0,
+      sourcePhotoIndex: 1,
+      targetGroupIndex: 1,
+      targetPhotoIndex: 1,
+    );
+    final flattened = moved.expand((group) => group.photos).toList();
+    expect(flattened, hasLength(4));
+    expect(flattened.map((photo) => photo.path).toSet(), hasLength(4));
+    expect(moved[1].photos.map((photo) => photo.fileName), [
+      '20260714_161200.jpg',
+      '20260714_161000.jpg',
+      '20260714_161210.jpg',
+    ]);
+  });
+
+  test('list-only delete never removes the original file', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'ninety-nine-list-delete-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}${Platform.pathSeparator}photo.jpg');
+    await file.writeAsBytes(<int>[1, 2, 3, 4]);
+    final photo = PhotoAsset(
+      path: file.path,
+      fileName: 'photo.jpg',
+      modifiedAt: DateTime(2026, 7, 14, 16),
+    );
+    final original = grouping.group([photo]);
+
+    final result = editor.removePhotoFromList(
+      original,
+      groupIndex: 0,
+      photoIndex: 0,
+    );
+
+    expect(result, isEmpty);
+    expect(await file.exists(), isTrue);
+    expect(await file.readAsBytes(), <int>[1, 2, 3, 4]);
   });
 }
 

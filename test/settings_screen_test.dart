@@ -1,12 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/screens/settings_screen.dart';
-import 'package:ninety_nine_seller_mvp/models/smart_grouping_settings.dart';
-import 'package:ninety_nine_seller_mvp/services/grouping_cache_service.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_connection_service.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
-import 'package:ninety_nine_seller_mvp/services/smart_grouping_settings_store.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets(
@@ -24,7 +20,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('NinetyNineSeller 설정'), findsOneWidget);
+      expect(find.text('밴드용 판매기 설정'), findsOneWidget);
       expect(find.text('저장 상태: 저장되지 않음'), findsOneWidget);
       const firstKey = 'sk-local-test-first-secret-abcdefghijklmnopqrstuvwxyz';
       final fieldFinder = find.byKey(const Key('openai-api-key-field'));
@@ -78,62 +74,25 @@ void main() {
     expect(find.textContaining(key), findsNothing);
   });
 
-  testWidgets('smart grouping settings are visible, saved, and cache clears', (
-    tester,
-  ) async {
+  testWidgets('explains limited classification-only API use', (tester) async {
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final settingsStore = _MemorySettingsStore();
-    final cache = _MemoryGroupingCache();
     await tester.pumpWidget(
       MaterialApp(
         home: SettingsScreen(
           credentialStore: _MemoryCredentialStore(),
           connectionChecker: const _SuccessfulConnectionChecker(),
-          smartGroupingSettingsStore: settingsStore,
-          groupingCache: cache,
           checkForUpdatesOnStart: false,
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('스마트 사진 분류'), findsOneWidget);
-    expect(find.text('세션당 최대 API 요청'), findsOneWidget);
-    expect(find.text('요청당 최대 경계'), findsOneWidget);
-    final localOnly = find.byKey(const Key('smart-local-only-toggle'));
-    await tester.ensureVisible(localOnly);
-    await tester.tap(localOnly);
-    await tester.pumpAndSettle();
-    expect(settingsStore.value.localOnly, isTrue);
-
-    final clear = find.byKey(const Key('clear-smart-grouping-cache-button'));
-    await tester.ensureVisible(clear);
-    await tester.tap(clear);
-    await tester.pumpAndSettle();
-    expect(cache.clearCalls, 1);
-  });
-
-  test('smart grouping choices persist in shared preferences', () async {
-    SharedPreferences.setMockInitialValues({});
-    const store = SharedPreferencesSmartGroupingSettingsStore();
-    const expected = SmartGroupingSettings(
-      apiAssistEnabled: false,
-      maxApiRequests: 1,
-      maxBoundariesPerRequest: 2,
-      highResolutionReviewAllowed: true,
-      localOnly: true,
-    );
-    await store.save(expected);
-    final restored = await store.load();
-
-    expect(restored.apiAssistEnabled, isFalse);
-    expect(restored.maxApiRequests, 1);
-    expect(restored.maxBoundariesPerRequest, 2);
-    expect(restored.highResolutionReviewAllowed, isTrue);
-    expect(restored.localOnly, isTrue);
+    expect(find.textContaining('상품 카테고리·사이즈·태그·설명 자동 입력'), findsOneWidget);
+    expect(find.textContaining('상품 가격 검색이나 가격 산정에는 사용하지 않습니다'), findsOneWidget);
+    expect(find.textContaining('스마트 API 보조'), findsNothing);
   });
 }
 
@@ -191,31 +150,4 @@ final class _LeakingConnectionChecker implements OpenAiConnectionChecker {
   Future<void> verify(String apiKey) async {
     throw StateError('Bearer $apiKey');
   }
-}
-
-final class _MemorySettingsStore implements SmartGroupingSettingsStore {
-  SmartGroupingSettings value = const SmartGroupingSettings();
-
-  @override
-  Future<SmartGroupingSettings> load() async => value;
-
-  @override
-  Future<void> save(SmartGroupingSettings settings) async {
-    value = settings;
-  }
-}
-
-final class _MemoryGroupingCache implements GroupingCache {
-  int clearCalls = 0;
-
-  @override
-  Future<void> clear() async {
-    clearCalls++;
-  }
-
-  @override
-  Future<CachedBoundaryDecision?> read(String key) async => null;
-
-  @override
-  Future<void> write(String key, CachedBoundaryDecision value) async {}
 }

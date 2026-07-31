@@ -1,22 +1,31 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../models/boundary_learning.dart';
+import '../models/hybrid_boundary.dart';
+import '../models/local_photo_grouping.dart';
 import '../models/photo_asset.dart';
+import '../models/photo_grouping_correction.dart';
+import '../models/product_analysis_workspace.dart';
 import '../models/product_photo_group.dart';
-import '../models/smart_grouping.dart';
-import '../models/smart_grouping_settings.dart';
-import '../services/hybrid_photo_grouping_service.dart';
+import '../services/fast_local_photo_grouping_service.dart';
+import '../services/boundary_learning_service.dart';
+import '../services/hybrid_boundary_service.dart';
+import '../services/local_boundary_refinement_service.dart';
 import '../services/openai_credential_store.dart';
 import '../services/photo_folder_service.dart';
+import '../services/photo_grouping_correction_service.dart';
 import '../services/photo_grouping_service.dart';
 import '../services/photo_sort_service.dart';
 import '../services/thumbnail_service.dart';
-import '../services/smart_grouping_settings_store.dart';
 import '../widgets/product_photo_group_card.dart';
 
 enum PhotoClassificationStatus {
   folderNotSelected,
   readingFolder,
   noSupportedPhotos,
+  tooManyPhotos,
   grouping,
   complete,
   thumbnailWarnings,
@@ -32,19 +41,27 @@ class MainScreen extends StatefulWidget {
     this.folderService,
     this.thumbnailProvider,
     this.sortService = const PhotoSortService(),
-    this.groupingService = const PhotoGroupingService(),
     this.groupEditor = const PhotoGroupEditor(),
-    this.hybridGroupingService,
-    this.smartGroupingSettingsStore,
+    this.fastGroupingService = const FastLocalPhotoGroupingService(),
+    this.groupingRefiner,
+    this.correctionRepository,
+    this.boundaryResolver,
+    this.learningRepository,
+    this.productWorkspace,
+    this.onOpenProductAnalysis,
   });
 
   final PhotoFolderService? folderService;
   final PhotoThumbnailProvider? thumbnailProvider;
   final PhotoSortService sortService;
-  final PhotoGroupingService groupingService;
   final PhotoGroupEditor groupEditor;
-  final HybridPhotoGroupingService? hybridGroupingService;
-  final SmartGroupingSettingsStore? smartGroupingSettingsStore;
+  final FastLocalPhotoGroupingService fastGroupingService;
+  final LocalPhotoGroupingRefiner? groupingRefiner;
+  final PhotoGroupingCorrectionRepository? correctionRepository;
+  final HybridBoundaryResolver? boundaryResolver;
+  final BoundaryLearningRepository? learningRepository;
+  final ProductAnalysisWorkspace? productWorkspace;
+  final VoidCallback? onOpenProductAnalysis;
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -53,37 +70,69 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   late final PhotoFolderService _folderService;
   late final PhotoThumbnailProvider _thumbnailProvider;
-  late final HybridPhotoGroupingService _hybridGroupingService;
-  late final SmartGroupingSettingsStore _smartGroupingSettingsStore;
-  late final bool _hybridEnabled;
+  late final LocalPhotoGroupingRefiner _groupingRefiner;
+  late final PhotoGroupingCorrectionRepository _correctionRepository;
+  late final HybridBoundaryResolver _boundaryResolver;
+  late final BoundaryLearningRepository _learningRepository;
   PhotoClassificationStatus _status =
       PhotoClassificationStatus.folderNotSelected;
   List<PhotoAsset> _sortedPhotos = const <PhotoAsset>[];
   List<ProductPhotoGroup> _groups = const <ProductPhotoGroup>[];
+  List<ProductPhotoGroup> _automaticGroups = const <ProductPhotoGroup>[];
+  List<ProductPhotoGroup> _localGroups = const <ProductPhotoGroup>[];
+  List<AiBoundaryChange> _aiChanges = const <AiBoundaryChange>[];
+  final List<ManualGroupingEdit> _manualEdits = <ManualGroupingEdit>[];
   final Set<String> _thumbnailFailures = <String>{};
   String? _selectedFolderPath;
   String? _statusDetails;
-  double _separationSeconds = 90;
-  SmartGroupingUsage _usage = const SmartGroupingUsage();
+  String? _correctionSessionId;
+  int _reviewBoundaryCount = 0;
+  int _totalPhotoCount = 0;
+  int _classificationRevision = 0;
+  int _lastSavedEditCount = 0;
+  bool _refinementRunning = false;
+  bool _aiRunning = false;
+  bool _savingCorrectionLog = false;
+  GroupingLearningProfile _learningProfile = builtInPhotoGroupingProfile;
+  HybridBoundaryUsage _hybridUsage = const HybridBoundaryUsage();
 
   @override
   void initState() {
     super.initState();
     _folderService = widget.folderService ?? const WindowsPhotoFolderService();
     _thumbnailProvider = widget.thumbnailProvider ?? ThumbnailService();
-    _hybridGroupingService =
-        widget.hybridGroupingService ?? HybridPhotoGroupingService();
-    _smartGroupingSettingsStore =
-        widget.smartGroupingSettingsStore ??
-        const SharedPreferencesSmartGroupingSettingsStore();
-    _hybridEnabled =
-        widget.hybridGroupingService != null || widget.folderService == null;
+    _groupingRefiner =
+        widget.groupingRefiner ?? LocalBoundaryRefinementService();
+    _correctionRepository =
+        widget.correctionRepository ?? LocalPhotoGroupingCorrectionService();
+    _boundaryResolver = widget.boundaryResolver ?? HybridBoundaryService();
+    _learningRepository =
+        widget.learningRepository ?? LocalBoundaryLearningService();
+    unawaited(_loadLearningProfile());
   }
 
   @override
   void dispose() {
     _thumbnailProvider.clear();
     super.dispose();
+  }
+
+  Future<void> _loadLearningProfile() async {
+    GroupingLearningProfile profile;
+    try {
+      final legacy = await _correctionRepository.loadProfile();
+      final current = await _learningRepository.loadProfile();
+      profile =
+          current.schemaVersion >= 2 ||
+              current.sampleBoundaryCount > legacy.sampleBoundaryCount
+          ? current
+          : legacy;
+    } on Object {
+      profile = builtInPhotoGroupingProfile;
+    }
+    if (!profile.hasTrainingData) profile = builtInPhotoGroupingProfile;
+    if (!mounted) return;
+    setState(() => _learningProfile = profile);
   }
 
   Future<void> _selectFolder() async {
@@ -102,29 +151,58 @@ class _MainScreenState extends State<MainScreen> {
   Future<void> _scanSelectedFolder() async {
     final folderPath = _selectedFolderPath;
     if (folderPath == null) return;
+    _classificationRevision++;
     setState(() {
       _status = PhotoClassificationStatus.readingFolder;
       _statusDetails = null;
+      _sortedPhotos = const <PhotoAsset>[];
+      _groups = const <ProductPhotoGroup>[];
+      _refinementRunning = false;
+      _aiRunning = false;
+      _automaticGroups = const <ProductPhotoGroup>[];
+      _localGroups = const <ProductPhotoGroup>[];
+      _aiChanges = const <AiBoundaryChange>[];
+      _hybridUsage = const HybridBoundaryUsage();
+      _manualEdits.clear();
+      _lastSavedEditCount = 0;
+      _correctionSessionId = null;
       _thumbnailFailures.clear();
     });
+    widget.productWorkspace?.syncGroups(
+      const <ProductPhotoGroup>[],
+      sourceFolderPath: folderPath,
+    );
     _thumbnailProvider.clear();
     try {
       final photos = await _folderService.scanFolder(folderPath);
       if (!mounted) return;
+      _totalPhotoCount = photos.length;
+      if (photos.length > 500) {
+        setState(() {
+          _sortedPhotos = const <PhotoAsset>[];
+          _groups = const <ProductPhotoGroup>[];
+          _status = PhotoClassificationStatus.tooManyPhotos;
+          _statusDetails = '사진 ${photos.length}장이 선택되었습니다. 최대 500장까지 지원합니다.';
+        });
+        _publishAnalysisGroups();
+        return;
+      }
       final sorted = widget.sortService.sort(photos);
       if (sorted.isEmpty) {
         setState(() {
           _sortedPhotos = const <PhotoAsset>[];
           _groups = const <ProductPhotoGroup>[];
+          _totalPhotoCount = 0;
           _status = PhotoClassificationStatus.noSupportedPhotos;
         });
+        _publishAnalysisGroups();
         return;
       }
       setState(() {
         _status = PhotoClassificationStatus.grouping;
         _sortedPhotos = sorted;
       });
-      await _classifySortedPhotos();
+      _classifySortedPhotos();
     } on PhotoFolderException catch (error) {
       _setFolderFailure(error);
     } catch (error) {
@@ -132,58 +210,116 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _classifySortedPhotos() async {
+  void _classifySortedPhotos() {
     if (_sortedPhotos.isEmpty) return;
-    if (mounted) {
-      setState(() => _status = PhotoClassificationStatus.grouping);
-    }
-    List<ProductPhotoGroup> groups;
-    var usage = const SmartGroupingUsage();
-    String? details;
-    if (!_hybridEnabled) {
-      groups = widget.groupingService.group(
-        _sortedPhotos,
-        separationThreshold: Duration(seconds: _separationSeconds.round()),
-      );
-      if (!mounted) return;
-      setState(() {
-        _groups = groups;
-        _usage = usage;
-        _status = _thumbnailFailures.isEmpty
-            ? PhotoClassificationStatus.complete
-            : PhotoClassificationStatus.thumbnailWarnings;
-        _statusDetails = null;
-      });
-      return;
-    }
-    try {
-      final settings = await _smartGroupingSettingsStore.load().timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => const SmartGroupingSettings(localOnly: true),
-      );
-      final result = await _hybridGroupingService.group(
-        _sortedPhotos,
-        settings: settings,
-        separationThreshold: Duration(seconds: _separationSeconds.round()),
-      );
-      groups = result.groups;
-      usage = result.usage;
-    } on Object {
-      groups = widget.groupingService.group(
-        _sortedPhotos,
-        separationThreshold: Duration(seconds: _separationSeconds.round()),
-      );
-      details = '일부 로컬 이미지 특징을 읽지 못해 시간 간격 분류를 유지했습니다.';
-    }
-    if (!mounted) return;
+    final revision = ++_classificationRevision;
+    final initial = widget.fastGroupingService.group(
+      _sortedPhotos,
+      learningProfile: _learningProfile,
+    );
     setState(() {
-      _groups = groups;
-      _usage = usage;
+      _groups = initial.groups;
+      _automaticGroups = initial.groups;
+      _localGroups = initial.groups;
+      _aiChanges = const <AiBoundaryChange>[];
+      _hybridUsage = HybridBoundaryUsage(
+        localConfirmedBoundaries:
+            initial.boundaries.length - initial.reviewBoundaryCount,
+      );
+      _manualEdits.clear();
+      _lastSavedEditCount = 0;
+      _correctionSessionId =
+          '${DateTime.now().toUtc().microsecondsSinceEpoch}-'
+          '${_sortedPhotos.length}';
+      _reviewBoundaryCount = initial.reviewBoundaryCount;
+      _refinementRunning = initial.reviewBoundaryCount > 0;
+      _aiRunning = false;
       _status = _thumbnailFailures.isEmpty
           ? PhotoClassificationStatus.complete
           : PhotoClassificationStatus.thumbnailWarnings;
-      _statusDetails = details;
+      _statusDetails = null;
     });
+    _publishAnalysisGroups();
+    if (_refinementRunning) {
+      unawaited(_refineBoundaries(initial, revision));
+    }
+  }
+
+  Future<void> _refineBoundaries(
+    FastLocalGroupingResult initial,
+    int revision,
+  ) async {
+    try {
+      final refined = await _groupingRefiner.refine(initial);
+      if (!mounted || revision != _classificationRevision) return;
+      setState(() {
+        if (refined.changed) {
+          _groups = refined.groups;
+          _automaticGroups = refined.groups;
+          _localGroups = refined.groups;
+        }
+        _reviewBoundaryCount = refined.reviewBoundaryCount;
+        _refinementRunning = false;
+        _aiRunning = refined.reviewBoundaryCount > 0;
+      });
+      _publishAnalysisGroups();
+      if (revision == _classificationRevision) {
+        final local = FastLocalGroupingResult(
+          sortedPhotos: initial.sortedPhotos,
+          groups: refined.groups,
+          boundaries: refined.boundaries,
+        );
+        if (refined.reviewBoundaryCount > 0) {
+          await _resolveAiBoundaries(local, revision);
+        } else if (mounted && revision == _classificationRevision) {
+          setState(() {
+            _hybridUsage = HybridBoundaryUsage(
+              localConfirmedBoundaries: refined.boundaries.length,
+            );
+          });
+        }
+      }
+    } on Object {
+      if (!mounted || revision != _classificationRevision) return;
+      setState(() {
+        _refinementRunning = false;
+        _aiRunning = false;
+        _statusDetails = '일부 경계 썸네일을 읽지 못해 1차 전역 분류를 유지했습니다.';
+      });
+    }
+  }
+
+  Future<void> _resolveAiBoundaries(
+    FastLocalGroupingResult local,
+    int revision,
+  ) async {
+    try {
+      final result = await _boundaryResolver.resolve(local);
+      if (!mounted || revision != _classificationRevision) return;
+      setState(() {
+        _localGroups = local.groups;
+        _automaticGroups = result.groups;
+        _groups = result.groups;
+        _aiChanges = result.aiChanges;
+        _hybridUsage = result.usage;
+        _reviewBoundaryCount = result.reviewBoundaryCount;
+        _aiRunning = false;
+        if (result.usage.lastError != null) {
+          _statusDetails = result.usage.lastError;
+        }
+      });
+      _publishAnalysisGroups();
+      if (result.aiChanges.isNotEmpty) {
+        unawaited(commitPendingBoundaryLearning(silent: true));
+      }
+    } on Object catch (error) {
+      if (!mounted || revision != _classificationRevision) return;
+      setState(() {
+        _aiRunning = false;
+        _statusDetails =
+            'AI 판정 실패로 로컬 결과를 유지했습니다: ${redactSensitiveText(error)}';
+      });
+    }
   }
 
   void _setFolderFailure(PhotoFolderException error) {
@@ -199,6 +335,7 @@ class _MainScreenState extends State<MainScreen> {
         PhotoFolderFailureKind.unreadable => PhotoClassificationStatus.error,
       };
     });
+    _publishAnalysisGroups();
   }
 
   void _setUnknownFailure(Object error) {
@@ -208,6 +345,7 @@ class _MainScreenState extends State<MainScreen> {
       _status = PhotoClassificationStatus.error;
       _statusDetails = redactSensitiveText(error);
     });
+    _publishAnalysisGroups();
   }
 
   void _reportThumbnailFailure(PhotoAsset photo) {
@@ -216,13 +354,190 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  void _replaceGroups(List<ProductPhotoGroup> groups) {
+  void _applyManualEdit({
+    required ManualGroupingAction action,
+    required int groupIndex,
+    int? photoIndex,
+    required List<ProductPhotoGroup> groups,
+  }) {
+    if (_sameGrouping(_groups, groups)) return;
+    String? photoFileName;
+    if (photoIndex != null &&
+        groupIndex >= 0 &&
+        groupIndex < _groups.length &&
+        photoIndex >= 0 &&
+        photoIndex < _groups[groupIndex].photos.length) {
+      photoFileName = _groups[groupIndex].photos[photoIndex].fileName;
+    }
+    final edit = ManualGroupingEdit(
+      occurredAt: DateTime.now(),
+      action: action,
+      groupIndex: groupIndex + 1,
+      photoIndex: photoIndex == null ? null : photoIndex + 1,
+      photoFileName: photoFileName,
+      beforeGroupSizes: [for (final group in _groups) group.photos.length],
+      afterGroupSizes: [for (final group in groups) group.photos.length],
+    );
+    _classificationRevision++;
     setState(() {
       _groups = groups;
+      _manualEdits.add(edit);
+      _reviewBoundaryCount = groups
+          .where(
+            (group) => group.confidence == PhotoGroupConfidence.reviewRequired,
+          )
+          .length;
+      _refinementRunning = false;
+      _statusDetails = null;
       _status = _thumbnailFailures.isEmpty
           ? PhotoClassificationStatus.complete
           : PhotoClassificationStatus.thumbnailWarnings;
     });
+    _publishAnalysisGroups();
+  }
+
+  void _publishAnalysisGroups() {
+    widget.productWorkspace?.syncGroups(
+      _groups,
+      sourceFolderPath: _selectedFolderPath,
+    );
+  }
+
+  Future<void> _saveCorrectionLog() async {
+    if (_savingCorrectionLog ||
+        (_manualEdits.length <= _lastSavedEditCount && _aiChanges.isEmpty) ||
+        _correctionSessionId == null ||
+        _selectedFolderPath == null) {
+      return;
+    }
+    final confirmed =
+        await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('수정 로그 저장 및 학습'),
+            content: Text(
+              '현재 ${_sortedPhotos.length}장의 사진이 ${_groups.length}개 상품으로 '
+              '올바르게 수정되었는지 확인해 주세요.\n\n'
+              '수정 이력과 최종 그룹을 로컬에 저장하고 다음 자동 분류에 반영합니다.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('취소'),
+              ),
+              FilledButton(
+                key: const Key('confirm-save-correction-log-button'),
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('저장 및 학습'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!confirmed || !mounted) return;
+
+    await commitPendingBoundaryLearning();
+  }
+
+  Future<BoundaryLearningCommitResult?> commitPendingBoundaryLearning({
+    bool silent = false,
+  }) async {
+    if (_savingCorrectionLog ||
+        _correctionSessionId == null ||
+        _selectedFolderPath == null) {
+      return null;
+    }
+    final savedEditCount = _manualEdits.length;
+    setState(() => _savingCorrectionLog = true);
+    try {
+      final result = await _learningRepository.commitPendingBoundaryLearning(
+        PendingBoundaryLearning(
+          sessionId: _correctionSessionId!,
+          sortedPhotos: List<PhotoAsset>.of(_sortedPhotos),
+          localGroups: List<ProductPhotoGroup>.of(_localGroups),
+          aiGroups: List<ProductPhotoGroup>.of(_automaticGroups),
+          currentGroups: List<ProductPhotoGroup>.of(_groups),
+          aiChanges: List<AiBoundaryChange>.of(_aiChanges),
+        ),
+      );
+      if (!mounted) return null;
+      setState(() {
+        _learningProfile = result.profile;
+        _lastSavedEditCount = savedEditCount;
+        if (result.saved) {
+          _statusDetails = '변경된 경계 ${result.recordCount}개를 저장하고 학습했습니다.';
+        }
+      });
+      if (!silent) {
+        _showMessage(
+          result.saved
+              ? '경계 수정 로그 저장 완료 · 다음 자동 분류부터 반영됩니다.'
+              : '실제 변경된 상품 경계가 없어 학습 로그를 만들지 않았습니다.',
+        );
+      }
+      return result;
+    } on Object catch (error) {
+      if (!mounted) return null;
+      if (!silent) {
+        _showMessage('수정 로그 저장 실패: ${redactSensitiveText(error)}');
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _savingCorrectionLog = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  static bool _sameGrouping(
+    List<ProductPhotoGroup> left,
+    List<ProductPhotoGroup> right,
+  ) {
+    if (left.length != right.length) return false;
+    for (var groupIndex = 0; groupIndex < left.length; groupIndex++) {
+      final leftPhotos = left[groupIndex].photos;
+      final rightPhotos = right[groupIndex].photos;
+      if (leftPhotos.length != rightPhotos.length) return false;
+      for (var photoIndex = 0; photoIndex < leftPhotos.length; photoIndex++) {
+        if (leftPhotos[photoIndex].path != rightPhotos[photoIndex].path) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  int get _userModifiedBoundaryCount {
+    final automatic = _boundaryAnswers(_automaticGroups);
+    final current = _boundaryAnswers(_groups);
+    var count = 0;
+    for (final entry in automatic.entries) {
+      final answer = current[entry.key];
+      if (answer != null && answer != entry.value) count++;
+    }
+    return count;
+  }
+
+  Map<String, bool> _boundaryAnswers(List<ProductPhotoGroup> groups) {
+    final membership = <String, int>{
+      for (var groupIndex = 0; groupIndex < groups.length; groupIndex++)
+        for (final photo in groups[groupIndex].photos) photo.path: groupIndex,
+    };
+    return <String, bool>{
+      for (var index = 1; index < _sortedPhotos.length; index++)
+        if (membership.containsKey(_sortedPhotos[index - 1].path) &&
+            membership.containsKey(_sortedPhotos[index].path))
+          LocalBoundaryCandidate.stableId(
+            _sortedPhotos[index - 1],
+            _sortedPhotos[index],
+          ): membership[_sortedPhotos[index - 1].path] !=
+              membership[_sortedPhotos[index].path],
+    };
   }
 
   @override
@@ -236,7 +551,7 @@ class _MainScreenState extends State<MainScreen> {
               key: const Key('restore-auto-groups-button'),
               onPressed: _classifySortedPhotos,
               icon: const Icon(Icons.restore),
-              label: const Text('시간순 원래 분류로 되돌리기'),
+              label: const Text('자동 분류로 되돌리기'),
             ),
           const SizedBox(width: 12),
         ],
@@ -280,9 +595,39 @@ class _MainScreenState extends State<MainScreen> {
                 icon: const Icon(Icons.refresh),
                 label: const Text('다시 스캔'),
               ),
+              OutlinedButton.icon(
+                key: const Key('save-correction-log-button'),
+                onPressed:
+                    !_savingCorrectionLog &&
+                        !_refinementRunning &&
+                        (_manualEdits.length > _lastSavedEditCount ||
+                            _aiChanges.isNotEmpty)
+                    ? _saveCorrectionLog
+                    : null,
+                icon: _savingCorrectionLog
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save_outlined),
+                label: Text(
+                  _savingCorrectionLog
+                      ? '저장 중'
+                      : '${_sortedPhotos.length}장 수정 로그 저장·학습',
+                ),
+              ),
+              FilledButton.tonalIcon(
+                key: const Key('open-product-analysis-button'),
+                onPressed:
+                    _groups.isEmpty || widget.onOpenProductAnalysis == null
+                    ? null
+                    : widget.onOpenProductAnalysis,
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('상품 분석'),
+              ),
               _SummaryChip(
                 icon: Icons.photo_library_outlined,
-                label: '사진 ${_sortedPhotos.length}장',
+                label: '사진 $_totalPhotoCount장',
               ),
               _SummaryChip(
                 icon: Icons.inventory_2_outlined,
@@ -291,20 +636,37 @@ class _MainScreenState extends State<MainScreen> {
               if (_sortedPhotos.length > 1)
                 _SummaryChip(
                   icon: Icons.memory_outlined,
-                  label:
-                      '로컬 확정 ${_usage.localBoundaries}개 · '
-                      '${(_usage.localRatio * 100).round()}%',
+                  label: '로컬 확정 경계 ${_hybridUsage.localConfirmedBoundaries}개',
                 ),
               if (_sortedPhotos.length > 1)
                 _SummaryChip(
-                  icon: Icons.cloud_outlined,
+                  icon: Icons.auto_awesome_outlined,
+                  label: _aiRunning
+                      ? 'AI 판정 중'
+                      : 'AI 수정 경계 ${_hybridUsage.aiModifiedBoundaries}개',
+                ),
+              if (_sortedPhotos.length > 1)
+                _SummaryChip(
+                  icon: Icons.edit_note_outlined,
+                  label: '사용자 수정 경계 $_userModifiedBoundaryCount개',
+                ),
+              if (_sortedPhotos.length > 1)
+                _SummaryChip(
+                  icon: Icons.rule_outlined,
+                  label: '확인 필요 경계 $_reviewBoundaryCount개',
+                ),
+              if (_sortedPhotos.length > 1)
+                _SummaryChip(
+                  icon: Icons.data_usage_outlined,
                   label:
-                      'API ${_usage.apiRequests}회 · 경계 '
-                      '${_usage.apiSelectedBoundaries}개 · 이미지 '
-                      '${_usage.apiImages}장 · 캐시 절약 '
-                      '${_usage.cacheSavedRequests}회(${_usage.cacheHits}건) · '
-                      '제한 확인 ${_usage.apiLimitedBoundaries}개 · '
-                      '토큰 ${_usage.inputTokens}/${_usage.outputTokens}',
+                      'API ${_hybridUsage.apiRequests}회 · 토큰 '
+                      '${_hybridUsage.inputTokens}/${_hybridUsage.outputTokens}',
+                ),
+              if (_sortedPhotos.isNotEmpty &&
+                  _learningProfile.samplePhotoCount > 0)
+                _SummaryChip(
+                  icon: Icons.school_outlined,
+                  label: '학습 데이터 ${_learningProfile.samplePhotoCount}장',
                 ),
               _StatusChip(status: _status),
             ],
@@ -324,42 +686,9 @@ class _MainScreenState extends State<MainScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              const SizedBox(width: 170, child: Text('상품 간 분리 간격')),
-              Expanded(
-                child: Slider(
-                  key: const Key('separation-threshold-slider'),
-                  value: _separationSeconds,
-                  min: 30,
-                  max: 300,
-                  divisions: 18,
-                  label: '${_separationSeconds.round()}초',
-                  onChanged: (value) {
-                    setState(() {
-                      _separationSeconds = value;
-                      if (_sortedPhotos.isNotEmpty) {
-                        _status = PhotoClassificationStatus.rescanNeeded;
-                      }
-                    });
-                  },
-                  onChangeEnd: (_) {
-                    if (_sortedPhotos.isNotEmpty) _classifySortedPhotos();
-                  },
-                ),
-              ),
-              SizedBox(
-                width: 70,
-                child: Text(
-                  '${_separationSeconds.round()}초',
-                  textAlign: TextAlign.end,
-                ),
-              ),
-            ],
-          ),
           Text(
-            '촬영 간격·파일명 연속성·색상·지각 해시·명도·채도·구도·사진 역할을 '
-            '로컬에서 먼저 판단하고, 애매한 경계만 설정된 한도 안에서 API로 검토합니다.'
+            '로컬 분류를 즉시 표시하고, 남은 경계만 작은 썸네일과 저비용 AI로 판정합니다. '
+            'AI가 불확실하면 사용자 확인 대상으로 유지합니다.'
             '${_statusDetails == null ? '' : ' $_statusDetails'}',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.secondary,
@@ -388,6 +717,12 @@ class _MainScreenState extends State<MainScreen> {
           title: '지원하는 사진이 없습니다',
           message: 'JPG, JPEG, PNG, WEBP 파일이 폴더 바로 아래에 있는지 확인해 주세요.',
         );
+      case PhotoClassificationStatus.tooManyPhotos:
+        return _EmptyState(
+          icon: Icons.photo_library_outlined,
+          title: '사진 수 제한을 초과했습니다',
+          message: _statusDetails ?? '한 폴더에서 최대 500장까지 지원합니다.',
+        );
       case PhotoClassificationStatus.permissionDenied:
       case PhotoClassificationStatus.folderMissing:
       case PhotoClassificationStatus.error:
@@ -410,39 +745,84 @@ class _MainScreenState extends State<MainScreen> {
               groupIndex: groupIndex,
               groupCount: _groups.length,
               thumbnailProvider: _thumbnailProvider,
-              onMergeWithPrevious: () => _replaceGroups(
-                widget.groupEditor.mergeWithPrevious(
+              onMergeWithPrevious: () => _applyManualEdit(
+                action: ManualGroupingAction.mergeWithPrevious,
+                groupIndex: groupIndex,
+                groups: widget.groupEditor.mergeWithPrevious(
                   _groups,
                   groupIndex: groupIndex,
                 ),
               ),
-              onMergeWithNext: () => _replaceGroups(
-                widget.groupEditor.mergeWithNext(
+              onMergeWithNext: () => _applyManualEdit(
+                action: ManualGroupingAction.mergeWithNext,
+                groupIndex: groupIndex,
+                groups: widget.groupEditor.mergeWithNext(
                   _groups,
                   groupIndex: groupIndex,
                 ),
               ),
-              onSplitBefore: (photoIndex) => _replaceGroups(
-                widget.groupEditor.splitBefore(
-                  _groups,
-                  groupIndex: groupIndex,
-                  photoIndex: photoIndex,
-                ),
-              ),
-              onMoveToPrevious: (photoIndex) => _replaceGroups(
-                widget.groupEditor.movePhotoToPrevious(
-                  _groups,
-                  groupIndex: groupIndex,
-                  photoIndex: photoIndex,
-                ),
-              ),
-              onMoveToNext: (photoIndex) => _replaceGroups(
-                widget.groupEditor.movePhotoToNext(
+              onSplitBefore: (photoIndex) => _applyManualEdit(
+                action: ManualGroupingAction.splitBefore,
+                groupIndex: groupIndex,
+                photoIndex: photoIndex,
+                groups: widget.groupEditor.splitBefore(
                   _groups,
                   groupIndex: groupIndex,
                   photoIndex: photoIndex,
                 ),
               ),
+              onMoveToPrevious: (photoIndex) => _applyManualEdit(
+                action: ManualGroupingAction.moveToPrevious,
+                groupIndex: groupIndex,
+                photoIndex: photoIndex,
+                groups: widget.groupEditor.movePhotoToPrevious(
+                  _groups,
+                  groupIndex: groupIndex,
+                  photoIndex: photoIndex,
+                ),
+              ),
+              onMoveToNext: (photoIndex) => _applyManualEdit(
+                action: ManualGroupingAction.moveToNext,
+                groupIndex: groupIndex,
+                photoIndex: photoIndex,
+                groups: widget.groupEditor.movePhotoToNext(
+                  _groups,
+                  groupIndex: groupIndex,
+                  photoIndex: photoIndex,
+                ),
+              ),
+              onDeletePhoto: (photoIndex) => _applyManualEdit(
+                action: ManualGroupingAction.removeFromList,
+                groupIndex: groupIndex,
+                photoIndex: photoIndex,
+                groups: widget.groupEditor.removePhotoFromList(
+                  _groups,
+                  groupIndex: groupIndex,
+                  photoIndex: photoIndex,
+                ),
+              ),
+              onDropPhoto:
+                  (
+                    sourceGroupIndex,
+                    sourcePhotoIndex,
+                    targetGroupIndex,
+                    targetPhotoIndex,
+                  ) {
+                    _applyManualEdit(
+                      action: sourceGroupIndex == targetGroupIndex
+                          ? ManualGroupingAction.reorderWithinGroup
+                          : ManualGroupingAction.moveByDrag,
+                      groupIndex: sourceGroupIndex,
+                      photoIndex: sourcePhotoIndex,
+                      groups: widget.groupEditor.movePhoto(
+                        groups: _groups,
+                        sourceGroupIndex: sourceGroupIndex,
+                        sourcePhotoIndex: sourcePhotoIndex,
+                        targetGroupIndex: targetGroupIndex,
+                        targetPhotoIndex: targetPhotoIndex,
+                      ),
+                    );
+                  },
               onThumbnailFailed: _reportThumbnailFailure,
             );
           },
@@ -546,6 +926,7 @@ String _statusLabel(PhotoClassificationStatus status) {
     PhotoClassificationStatus.folderNotSelected => '폴더 미선택',
     PhotoClassificationStatus.readingFolder => '폴더 읽는 중',
     PhotoClassificationStatus.noSupportedPhotos => '지원 사진 없음',
+    PhotoClassificationStatus.tooManyPhotos => '최대 500장 초과',
     PhotoClassificationStatus.grouping => '자동 분류 중',
     PhotoClassificationStatus.complete => '분류 완료',
     PhotoClassificationStatus.thumbnailWarnings => '일부 썸네일 실패',

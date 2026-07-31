@@ -583,7 +583,7 @@ catch {
             Add-Type -AssemblyName PresentationFramework
             [Windows.MessageBox]::Show(
                 $message,
-                'Ninety Nine Seller 업데이트 오류',
+                '밴드용 판매기 업데이트 오류',
                 [Windows.MessageBoxButton]::OK,
                 [Windows.MessageBoxImage]::Error
             ) | Out-Null

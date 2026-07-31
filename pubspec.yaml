@@ -1,7 +1,7 @@
 name: ninety_nine_seller_mvp
-description: NinetyNineSeller local photo grouping, settings, and secure updater.
+description: 밴드용 판매기 - 사진 분류, 상품 확인, 엑셀 내보내기.
 publish_to: "none"
-version: 0.3.2+7
+version: 0.3.3+18
 
 environment:
   sdk: ">=3.12.0 <4.0.0"
@@ -9,7 +9,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  archive: ^4.0.9
   cryptography: ^2.7.0
+  file_selector: ^1.0.3
   image: ^4.5.4
   path: ^1.9.0
   shared_preferences: ^2.5.3
@@ -23,3 +25,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/app-icon.png
+    - reference_data/bgzt_template_202604.xlsx
+    - reference_data/bunjang_confirmed_clothing_categories_202604.json

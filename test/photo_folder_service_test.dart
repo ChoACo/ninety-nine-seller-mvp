@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ninety_nine_seller_mvp/services/fast_local_photo_grouping_service.dart';
 import 'package:ninety_nine_seller_mvp/services/photo_folder_service.dart';
-import 'package:ninety_nine_seller_mvp/services/photo_grouping_service.dart';
 import 'package:ninety_nine_seller_mvp/services/photo_sort_service.dart';
 
 void main() {
@@ -50,7 +50,7 @@ void main() {
       const folderService = WindowsPhotoFolderService();
       final scanned = await folderService.scanFolder(root.path);
       final sorted = const PhotoSortService().sort(scanned);
-      const PhotoGroupingService().group(sorted);
+      const FastLocalPhotoGroupingService().group(sorted);
 
       expect(scanned, hasLength(2));
       expect(

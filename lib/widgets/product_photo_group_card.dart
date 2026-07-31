@@ -5,6 +5,18 @@ import '../models/product_photo_group.dart';
 import '../services/thumbnail_service.dart';
 import 'photo_thumbnail_tile.dart';
 
+final class PhotoDragData {
+  const PhotoDragData({
+    required this.groupIndex,
+    required this.photoIndex,
+    required this.photo,
+  });
+
+  final int groupIndex;
+  final int photoIndex;
+  final PhotoAsset photo;
+}
+
 class ProductPhotoGroupCard extends StatelessWidget {
   const ProductPhotoGroupCard({
     super.key,
@@ -17,6 +29,8 @@ class ProductPhotoGroupCard extends StatelessWidget {
     required this.onSplitBefore,
     required this.onMoveToPrevious,
     required this.onMoveToNext,
+    required this.onDeletePhoto,
+    required this.onDropPhoto,
     required this.onThumbnailFailed,
   });
 
@@ -29,6 +43,14 @@ class ProductPhotoGroupCard extends StatelessWidget {
   final ValueChanged<int> onSplitBefore;
   final ValueChanged<int> onMoveToPrevious;
   final ValueChanged<int> onMoveToNext;
+  final ValueChanged<int> onDeletePhoto;
+  final void Function(
+    int sourceGroupIndex,
+    int sourcePhotoIndex,
+    int targetGroupIndex,
+    int targetPhotoIndex,
+  )
+  onDropPhoto;
   final ValueChanged<PhotoAsset> onThumbnailFailed;
 
   @override
@@ -84,39 +106,132 @@ class ProductPhotoGroupCard extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  _PhotoDropSlot(
+                    targetGroupIndex: groupIndex,
+                    targetPhotoIndex: 0,
+                    onDropPhoto: onDropPhoto,
+                  ),
                   for (
                     var photoIndex = 0;
                     photoIndex < group.photos.length;
                     photoIndex++
                   )
-                    Padding(
-                      padding: EdgeInsets.only(
-                        right: photoIndex == group.photos.length - 1 ? 0 : 10,
-                      ),
-                      child: PhotoThumbnailTile(
-                        key: Key('photo-${group.displayOrder}-$photoIndex'),
-                        photo: group.photos[photoIndex],
-                        thumbnailProvider: thumbnailProvider,
-                        canSplitBefore: photoIndex > 0,
-                        canMoveToPrevious: groupIndex > 0,
-                        canMoveToNext: groupIndex < groupCount - 1,
-                        onAction: (action) {
-                          switch (action) {
-                            case PhotoTileAction.splitBefore:
-                              onSplitBefore(photoIndex);
-                            case PhotoTileAction.moveToPrevious:
-                              onMoveToPrevious(photoIndex);
-                            case PhotoTileAction.moveToNext:
-                              onMoveToNext(photoIndex);
-                          }
-                        },
-                        onThumbnailFailed: onThumbnailFailed,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Draggable<PhotoDragData>(
+                          data: PhotoDragData(
+                            groupIndex: groupIndex,
+                            photoIndex: photoIndex,
+                            photo: group.photos[photoIndex],
+                          ),
+                          feedback: Material(
+                            elevation: 8,
+                            borderRadius: BorderRadius.circular(12),
+                            child: SizedBox(
+                              width: 174,
+                              child: _buildTile(photoIndex),
+                            ),
+                          ),
+                          childWhenDragging: Opacity(
+                            opacity: 0.28,
+                            child: _buildTile(photoIndex),
+                          ),
+                          child: _buildTile(photoIndex),
+                        ),
+                        _PhotoDropSlot(
+                          targetGroupIndex: groupIndex,
+                          targetPhotoIndex: photoIndex + 1,
+                          onDropPhoto: onDropPhoto,
+                        ),
+                      ],
                     ),
                 ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTile(int photoIndex) {
+    return PhotoThumbnailTile(
+      key: ValueKey(group.photos[photoIndex].stableId),
+      photo: group.photos[photoIndex],
+      thumbnailProvider: thumbnailProvider,
+      canSplitBefore: photoIndex > 0,
+      canMoveToPrevious: groupIndex > 0,
+      canMoveToNext: groupIndex < groupCount - 1,
+      onAction: (action) {
+        switch (action) {
+          case PhotoTileAction.splitBefore:
+            onSplitBefore(photoIndex);
+          case PhotoTileAction.moveToPrevious:
+            onMoveToPrevious(photoIndex);
+          case PhotoTileAction.moveToNext:
+            onMoveToNext(photoIndex);
+          case PhotoTileAction.removeFromList:
+            onDeletePhoto(photoIndex);
+        }
+      },
+      onThumbnailFailed: onThumbnailFailed,
+    );
+  }
+}
+
+class _PhotoDropSlot extends StatefulWidget {
+  const _PhotoDropSlot({
+    required this.targetGroupIndex,
+    required this.targetPhotoIndex,
+    required this.onDropPhoto,
+  });
+
+  final int targetGroupIndex;
+  final int targetPhotoIndex;
+  final void Function(int, int, int, int) onDropPhoto;
+
+  @override
+  State<_PhotoDropSlot> createState() => _PhotoDropSlotState();
+}
+
+class _PhotoDropSlotState extends State<_PhotoDropSlot> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return DragTarget<PhotoDragData>(
+      onWillAcceptWithDetails: (details) {
+        setState(() => _hovered = true);
+        return true;
+      },
+      onMove: (_) {
+        Scrollable.ensureVisible(
+          context,
+          duration: const Duration(milliseconds: 80),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        );
+      },
+      onLeave: (_) => setState(() => _hovered = false),
+      onAcceptWithDetails: (details) {
+        setState(() => _hovered = false);
+        widget.onDropPhoto(
+          details.data.groupIndex,
+          details.data.photoIndex,
+          widget.targetGroupIndex,
+          widget.targetPhotoIndex,
+        );
+      },
+      builder: (context, candidates, rejected) => AnimatedContainer(
+        duration: const Duration(milliseconds: 100),
+        width: _hovered ? 18 : 10,
+        height: 210,
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        decoration: BoxDecoration(
+          color: _hovered
+              ? Theme.of(context).colorScheme.primary
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(3),
         ),
       ),
     );
