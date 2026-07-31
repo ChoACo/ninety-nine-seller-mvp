@@ -9,6 +9,7 @@ import 'package:ninety_nine_seller_mvp/models/product_photo_group.dart';
 import 'package:ninety_nine_seller_mvp/models/product_recognition_learning.dart';
 import 'package:ninety_nine_seller_mvp/screens/product_analysis_screen.dart';
 import 'package:ninety_nine_seller_mvp/services/product_auto_fill_service.dart';
+import 'package:ninety_nine_seller_mvp/services/product_pricing_policy.dart';
 import 'package:ninety_nine_seller_mvp/services/product_recognition_learning_service.dart';
 
 void main() {
@@ -75,6 +76,39 @@ void main() {
       expect(find.text('확인할 상품이 없습니다'), findsOneWidget);
     },
   );
+
+  testWidgets('Bunjang workspace uses Bunjang price when category changes', (
+    tester,
+  ) async {
+    final workspace = ProductAnalysisWorkspace(
+      pricingPolicy: const BunjangProductPricingPolicy(),
+    )..syncGroups([_group()], sourceFolderPath: r'C:\photos');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProductAnalysisScreen(
+          workspace: workspace,
+          onOpenExport: () {},
+          categoryRepository: const _CategoryRepository(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('edit-product-group-1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('product-category-field')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('여성의류 > 아우터 > 패딩 · 310300200').last);
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('product-price-field')))
+          .controller!
+          .text,
+      '12000',
+    );
+  });
 
   testWidgets('one product can auto-fill category size and tags', (
     tester,

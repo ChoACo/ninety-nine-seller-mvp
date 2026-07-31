@@ -10,7 +10,6 @@ import '../models/product_auto_fill.dart';
 import '../models/product_analysis_workspace.dart';
 import '../models/product_listing.dart';
 import '../models/product_recognition_learning.dart';
-import '../services/fixed_product_pricing_service.dart';
 import '../services/openai_credential_store.dart';
 import '../services/product_auto_fill_service.dart';
 import '../services/product_description_composer.dart';
@@ -25,6 +24,8 @@ class ProductAnalysisScreen extends StatefulWidget {
     this.categoryRepository = const AssetBunjangCategoryRepository(),
     this.autoFillAnalyzer,
     this.learningRepository,
+    this.screenTitle = '상품 분석',
+    this.exportActionLabel = '엑셀 내보내기',
   });
 
   final ProductAnalysisWorkspace workspace;
@@ -32,6 +33,8 @@ class ProductAnalysisScreen extends StatefulWidget {
   final BunjangCategoryRepository categoryRepository;
   final ProductAutoFillAnalyzer? autoFillAnalyzer;
   final ProductRecognitionLearningRepository? learningRepository;
+  final String screenTitle;
+  final String exportActionLabel;
 
   @override
   State<ProductAnalysisScreen> createState() => _ProductAnalysisScreenState();
@@ -59,13 +62,13 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('상품 분석'),
+        title: Text(widget.screenTitle),
         actions: [
           TextButton.icon(
             key: const Key('open-excel-export-button'),
             onPressed: widget.onOpenExport,
             icon: const Icon(Icons.table_view_outlined),
-            label: const Text('엑셀 내보내기'),
+            label: Text(widget.exportActionLabel),
           ),
           const SizedBox(width: 12),
         ],
@@ -212,8 +215,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           ),
           const SizedBox(height: 10),
           Text(
-            '여성복 3,000원 · 남성복 5,000원 · 그 외 3,000원 · '
-            '여성 패딩·코트·점퍼 5,000원. 자동 입력은 카테고리·사이즈·태그·'
+            '${widget.workspace.pricingDescription} 자동 입력은 카테고리·사이즈·태그·'
             '상품 설명만 작성하며 가격 검색은 하지 않습니다. 공통 안내 변경은 '
             '다음 자동 입력부터 반영됩니다.',
             style: Theme.of(context).textTheme.bodySmall,
@@ -291,10 +293,12 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
                           );
                           setDialogState(() {
                             selectedCategory = selected;
-                            priceController.text =
-                                FixedProductPricingService.priceFor(
+                            priceController.text = widget.workspace
+                                .suggestedPriceFor(
                                   selected,
-                                ).toString();
+                                  productType: item.detectedProductType,
+                                )
+                                .toString();
                           });
                         },
                       ),

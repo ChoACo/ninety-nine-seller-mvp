@@ -5,6 +5,7 @@ import 'package:ninety_nine_seller_mvp/models/product_auto_fill.dart';
 import 'package:ninety_nine_seller_mvp/models/product_analysis_workspace.dart';
 import 'package:ninety_nine_seller_mvp/models/product_photo_group.dart';
 import 'package:ninety_nine_seller_mvp/services/fixed_product_pricing_service.dart';
+import 'package:ninety_nine_seller_mvp/services/product_pricing_policy.dart';
 
 void main() {
   test(
@@ -116,6 +117,51 @@ void main() {
     expect(item.tags.split(' '), hasLength(5));
     expect(item.tags.split(' ').every((tag) => tag.runes.length <= 9), isTrue);
     expect(item.autoFillStatus, ProductAutoFillStatus.applied);
+  });
+
+  test('Bunjang workspace applies its price policy during auto fill', () {
+    final workspace = ProductAnalysisWorkspace(
+      pricingPolicy: const BunjangProductPricingPolicy(),
+    )..syncGroups([_group('group-1', 1, 'front.jpg')], sourceFolderPath: 'p');
+
+    workspace.applyAutoFill(
+      'group-1',
+      const ProductAutoFillResult(
+        productGroupId: 'group-1',
+        categoryId: '310300400',
+        suggestedCategoryIds: ['310300400'],
+        size: 'M',
+        rawSize: 'M',
+        brand: 'No brand',
+        rawBrand: 'No brand',
+        productType: '가죽 자켓',
+        gender: ProductDetectedGender.female,
+        primaryColor: '블랙',
+        material: '가죽',
+        recommendedSize: null,
+        detectedCondition: ProductDetectedCondition.good,
+        features: [],
+        defects: [],
+        confidence: 0.95,
+        reviewReason: null,
+        fieldConfidences: {
+          'brand': 0.95,
+          'productType': 0.95,
+          'gender': 0.95,
+          'category': 0.95,
+          'rawSize': 0.95,
+          'normalizedSize': 0.95,
+          'recommendedSize': 0,
+          'color': 0.9,
+        },
+      ),
+      const [_femaleJacket],
+    );
+
+    final item = workspace.items.single;
+    expect(item.priceKrw, 14000);
+    expect(item.detectedProductType, '가죽 자켓');
+    expect(item.description, contains('- 판매가 : 14,000원'));
   });
 
   test('manual category size tags and price are never overwritten', () {
@@ -356,6 +402,14 @@ const _femaleTShirt = BunjangClothingCategory(
   category: '상의',
   item: '반팔 티셔츠',
   displayPath: '여성의류 > 상의 > 반팔 티셔츠',
+);
+
+const _femaleJacket = BunjangClothingCategory(
+  categoryId: '310300400',
+  gender: '여성의류',
+  category: '아우터',
+  item: '자켓',
+  displayPath: '여성의류 > 아우터 > 자켓',
 );
 
 ProductPhotoGroup _group(String id, int order, String fileName) {

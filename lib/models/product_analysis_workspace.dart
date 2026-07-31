@@ -3,13 +3,18 @@ import 'package:flutter/foundation.dart';
 import '../catalog/bunjang_clothing_category.dart';
 import '../services/product_description_composer.dart';
 import '../services/product_description_normalizer.dart';
-import '../services/fixed_product_pricing_service.dart';
+import '../services/product_pricing_policy.dart';
 import '../services/product_tag_generator.dart';
 import 'product_auto_fill.dart';
 import 'product_listing.dart';
 import 'product_photo_group.dart';
 
 class ProductAnalysisWorkspace extends ChangeNotifier {
+  ProductAnalysisWorkspace({
+    this.pricingPolicy = const BandProductPricingPolicy(),
+  });
+
+  final ProductPricingPolicy pricingPolicy;
   List<ProductListing> _items = const <ProductListing>[];
   final Set<String> _deletedSourceSignatures = <String>{};
   String? _sourceFolderPath;
@@ -18,6 +23,7 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
   List<ProductListing> get items => _items;
   String? get sourceFolderPath => _sourceFolderPath;
   String get sellerNotice => _sellerNotice;
+  String get pricingDescription => pricingPolicy.description;
   int get exportReadyCount => _items.where((item) => item.isExportReady).length;
   int get autoFillAppliedCount => _items
       .where((item) => item.autoFillStatus == ProductAutoFillStatus.applied)
@@ -29,6 +35,13 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
             item.autoFillStatus == ProductAutoFillStatus.failed,
       )
       .length;
+
+  int suggestedPriceFor(
+    BunjangClothingCategory? category, {
+    String? productType,
+  }) {
+    return pricingPolicy.priceFor(category, productType: productType);
+  }
 
   void syncGroups(
     List<ProductPhotoGroup> groups, {
@@ -73,7 +86,7 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
           size: '',
           condition: 3,
           description: '중고 의류 상품입니다. 사진으로 상태를 확인해 주세요.',
-          priceKrw: FixedProductPricingService.otherPriceKrw,
+          priceKrw: pricingPolicy.defaultPriceKrw,
           tags: '',
         ),
       );
@@ -146,12 +159,27 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
           ? selected
           : null;
 
-      var updated = item;
+      final detectedProductType =
+          effectiveCategory != null &&
+              result.confidenceFor('productType') >=
+                  ProductAutoFillResult.autoApplyFieldConfidence
+          ? ProductDescriptionNormalizer.productType(
+              result.productType,
+              effectiveCategory,
+            )
+          : null;
+
+      var updated = detectedProductType == null
+          ? item
+          : item.copyWith(detectedProductType: detectedProductType);
       if (!categoryIsManual && canApplyCategory) {
         final price =
             item.manuallyEditedFields.contains(ProductListingField.price)
             ? item.priceKrw
-            : FixedProductPricingService.priceFor(selected);
+            : pricingPolicy.priceFor(
+                selected,
+                productType: detectedProductType,
+              );
         updated = updated.withCategory(selected, priceKrw: price);
       }
       final size = _validSize(result.reliableNormalizedSize);

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../config/app_config.dart';
 import '../models/product_analysis_workspace.dart';
+import '../models/seller_work_mode.dart';
+import '../services/product_pricing_policy.dart';
 import '../services/product_recognition_learning_service.dart';
 import 'excel_export_screen.dart';
 import 'main_screen.dart';
@@ -13,40 +15,56 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.darkModeEnabled,
     required this.onDarkModeChanged,
+    required this.workMode,
+    required this.onWorkModeChanged,
   });
 
   final bool darkModeEnabled;
   final ValueChanged<bool> onDarkModeChanged;
+  final SellerWorkMode workMode;
+  final ValueChanged<SellerWorkMode> onWorkModeChanged;
 
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
-  int _selectedIndex = 0;
-  late final ProductAnalysisWorkspace _productWorkspace;
+  int _bandSelectedIndex = 0;
+  int _bunjangSelectedIndex = 0;
+  late final ProductAnalysisWorkspace _bunjangProductWorkspace;
   late final LocalProductRecognitionLearningService _productLearning;
   late final List<Widget> _pages;
 
   @override
   void initState() {
     super.initState();
-    _productWorkspace = ProductAnalysisWorkspace();
+    _bunjangProductWorkspace = ProductAnalysisWorkspace(
+      pricingPolicy: const BunjangProductPricingPolicy(),
+    );
     _productLearning = LocalProductRecognitionLearningService();
     _pages = <Widget>[
+      const MainScreen(
+        key: PageStorageKey<String>('band-photo-classification'),
+        screenTitle: '밴드 사진 분류',
+      ),
       MainScreen(
-        productWorkspace: _productWorkspace,
+        key: const PageStorageKey<String>('bunjang-photo-classification'),
+        screenTitle: '번장 사진 분류',
+        productWorkspace: _bunjangProductWorkspace,
         onOpenProductAnalysis: () => _select(1),
       ),
       ProductAnalysisScreen(
-        workspace: _productWorkspace,
+        workspace: _bunjangProductWorkspace,
         onOpenExport: () => _select(2),
         learningRepository: _productLearning,
+        screenTitle: '번장 상품 분석',
+        exportActionLabel: '번장 엑셀 내보내기',
       ),
       ExcelExportScreen(
-        workspace: _productWorkspace,
+        workspace: _bunjangProductWorkspace,
         onOpenProductAnalysis: () => _select(1),
         learningRepository: _productLearning,
+        screenTitle: '번장 엑셀 내보내기',
       ),
       const SettingsScreen(),
     ];
@@ -54,7 +72,7 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
-    _productWorkspace.dispose();
+    _bunjangProductWorkspace.dispose();
     super.dispose();
   }
 
@@ -73,38 +91,46 @@ class _AppShellState extends State<AppShell> {
                   children: [
                     _buildBrandHeader(context),
                     const Divider(height: 1),
+                    _buildWorkModeSelector(context),
+                    const Divider(height: 1),
                     const SizedBox(height: 12),
                     _NavigationItem(
                       key: const Key('main-navigation-tab'),
                       selected: _selectedIndex == 0,
-                      icon: Icons.home_outlined,
-                      selectedIcon: Icons.home,
-                      label: '메인',
+                      icon: Icons.photo_library_outlined,
+                      selectedIcon: Icons.photo_library,
+                      label: '사진 분류',
                       onTap: () => _select(0),
                     ),
-                    _NavigationItem(
-                      key: const Key('product-analysis-navigation-tab'),
-                      selected: _selectedIndex == 1,
-                      icon: Icons.fact_check_outlined,
-                      selectedIcon: Icons.fact_check,
-                      label: '상품 분석',
-                      onTap: () => _select(1),
-                    ),
-                    _NavigationItem(
-                      key: const Key('excel-export-navigation-tab'),
-                      selected: _selectedIndex == 2,
-                      icon: Icons.table_view_outlined,
-                      selectedIcon: Icons.table_view,
-                      label: '엑셀 내보내기',
-                      onTap: () => _select(2),
-                    ),
+                    if (widget.workMode == SellerWorkMode.bunjang) ...[
+                      _NavigationItem(
+                        key: const Key('product-analysis-navigation-tab'),
+                        selected: _selectedIndex == 1,
+                        icon: Icons.fact_check_outlined,
+                        selectedIcon: Icons.fact_check,
+                        label: '상품 분석',
+                        onTap: () => _select(1),
+                      ),
+                      _NavigationItem(
+                        key: const Key('excel-export-navigation-tab'),
+                        selected: _selectedIndex == 2,
+                        icon: Icons.table_view_outlined,
+                        selectedIcon: Icons.table_view,
+                        label: '엑셀 내보내기',
+                        onTap: () => _select(2),
+                      ),
+                    ],
                     _NavigationItem(
                       key: const Key('settings-navigation-tab'),
-                      selected: _selectedIndex == 3,
+                      selected:
+                          _selectedIndex ==
+                          (widget.workMode == SellerWorkMode.band ? 1 : 3),
                       icon: Icons.settings_outlined,
                       selectedIcon: Icons.settings,
                       label: '설정',
-                      onTap: () => _select(3),
+                      onTap: () => _select(
+                        widget.workMode == SellerWorkMode.band ? 1 : 3,
+                      ),
                     ),
                     const Spacer(),
                     const Divider(height: 1),
@@ -128,7 +154,7 @@ class _AppShellState extends State<AppShell> {
           ),
           VerticalDivider(width: 1, thickness: 1, color: colors.outline),
           Expanded(
-            child: IndexedStack(index: _selectedIndex, children: _pages),
+            child: IndexedStack(index: _pageIndex, children: _pages),
           ),
         ],
       ),
@@ -163,9 +189,82 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  Widget _buildWorkModeSelector(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              '작업 모드',
+              style: textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<SellerWorkMode>(
+            key: const Key('work-mode-selector'),
+            segments: const [
+              ButtonSegment<SellerWorkMode>(
+                value: SellerWorkMode.band,
+                icon: Icon(Icons.groups_outlined),
+                label: Text('밴드'),
+              ),
+              ButtonSegment<SellerWorkMode>(
+                value: SellerWorkMode.bunjang,
+                icon: Icon(Icons.storefront_outlined),
+                label: Text('번장'),
+              ),
+            ],
+            selected: <SellerWorkMode>{widget.workMode},
+            showSelectedIcon: false,
+            onSelectionChanged: (selection) {
+              widget.onWorkModeChanged(selection.single);
+            },
+          ),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              widget.workMode.description,
+              key: const Key('work-mode-description'),
+              style: textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  int get _selectedIndex => widget.workMode == SellerWorkMode.band
+      ? _bandSelectedIndex
+      : _bunjangSelectedIndex;
+
+  int get _pageIndex {
+    if (widget.workMode == SellerWorkMode.band) {
+      return _bandSelectedIndex == 0 ? 0 : 4;
+    }
+    return switch (_bunjangSelectedIndex) {
+      0 => 1,
+      1 => 2,
+      2 => 3,
+      _ => 4,
+    };
+  }
+
   void _select(int index) {
     if (_selectedIndex == index) return;
-    setState(() => _selectedIndex = index);
+    setState(() {
+      if (widget.workMode == SellerWorkMode.band) {
+        _bandSelectedIndex = index;
+      } else {
+        _bunjangSelectedIndex = index;
+      }
+    });
   }
 }
 

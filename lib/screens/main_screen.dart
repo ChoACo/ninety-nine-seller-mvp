@@ -49,6 +49,7 @@ class MainScreen extends StatefulWidget {
     this.learningRepository,
     this.productWorkspace,
     this.onOpenProductAnalysis,
+    this.screenTitle = '사진 자동 분류',
   });
 
   final PhotoFolderService? folderService;
@@ -62,6 +63,7 @@ class MainScreen extends StatefulWidget {
   final BoundaryLearningRepository? learningRepository;
   final ProductAnalysisWorkspace? productWorkspace;
   final VoidCallback? onOpenProductAnalysis;
+  final String screenTitle;
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -544,7 +546,7 @@ class _MainScreenState extends State<MainScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('사진 자동 분류'),
+        title: Text(widget.screenTitle),
         actions: [
           if (_sortedPhotos.isNotEmpty)
             TextButton.icon(
@@ -616,15 +618,15 @@ class _MainScreenState extends State<MainScreen> {
                       : '${_sortedPhotos.length}장 수정 로그 저장·학습',
                 ),
               ),
-              FilledButton.tonalIcon(
-                key: const Key('open-product-analysis-button'),
-                onPressed:
-                    _groups.isEmpty || widget.onOpenProductAnalysis == null
-                    ? null
-                    : widget.onOpenProductAnalysis,
-                icon: const Icon(Icons.fact_check_outlined),
-                label: const Text('상품 분석'),
-              ),
+              if (widget.onOpenProductAnalysis != null)
+                FilledButton.tonalIcon(
+                  key: const Key('open-product-analysis-button'),
+                  onPressed: _groups.isEmpty
+                      ? null
+                      : widget.onOpenProductAnalysis,
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('번장 상품 분석'),
+                ),
               _SummaryChip(
                 icon: Icons.photo_library_outlined,
                 label: '사진 $_totalPhotoCount장',

@@ -20,6 +20,7 @@ class ProductListing {
     required this.priceKrw,
     required this.tags,
     this.userContext = '',
+    this.detectedProductType,
     this.manuallyEditedFields = const <ProductListingField>{},
     this.autoFillStatus = ProductAutoFillStatus.notRun,
     this.autoFillConfidence,
@@ -43,6 +44,7 @@ class ProductListing {
   final int priceKrw;
   final String tags;
   final String userContext;
+  final String? detectedProductType;
   final Set<ProductListingField> manuallyEditedFields;
   final ProductAutoFillStatus autoFillStatus;
   final double? autoFillConfidence;
@@ -66,6 +68,7 @@ class ProductListing {
     int? priceKrw,
     String? tags,
     String? userContext,
+    String? detectedProductType,
     Set<ProductListingField>? manuallyEditedFields,
     ProductAutoFillStatus? autoFillStatus,
     double? autoFillConfidence,
@@ -89,6 +92,7 @@ class ProductListing {
       priceKrw: priceKrw ?? this.priceKrw,
       tags: tags ?? this.tags,
       userContext: userContext ?? this.userContext,
+      detectedProductType: detectedProductType ?? this.detectedProductType,
       manuallyEditedFields: Set<ProductListingField>.unmodifiable(
         manuallyEditedFields ?? this.manuallyEditedFields,
       ),
@@ -122,6 +126,7 @@ class ProductListing {
       priceKrw: priceKrw,
       tags: tags,
       userContext: userContext,
+      detectedProductType: detectedProductType,
       manuallyEditedFields: manuallyEditedFields,
       autoFillStatus: autoFillStatus,
       autoFillConfidence: autoFillConfidence,

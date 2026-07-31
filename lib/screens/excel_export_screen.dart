@@ -14,12 +14,14 @@ class ExcelExportScreen extends StatefulWidget {
     required this.onOpenProductAnalysis,
     this.exportService = const BunjangExcelExportService(),
     this.learningRepository = const NoOpProductRecognitionLearningRepository(),
+    this.screenTitle = '엑셀 내보내기',
   });
 
   final ProductAnalysisWorkspace workspace;
   final VoidCallback onOpenProductAnalysis;
   final BunjangExcelExportService exportService;
   final ProductRecognitionLearningRepository learningRepository;
+  final String screenTitle;
 
   @override
   State<ExcelExportScreen> createState() => _ExcelExportScreenState();
@@ -32,7 +34,7 @@ class _ExcelExportScreenState extends State<ExcelExportScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('엑셀 내보내기')),
+      appBar: AppBar(title: Text(widget.screenTitle)),
       body: AnimatedBuilder(
         animation: widget.workspace,
         builder: (context, _) {

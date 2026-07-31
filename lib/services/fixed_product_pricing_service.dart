@@ -1,30 +1,15 @@
 import '../catalog/bunjang_clothing_category.dart';
+import 'product_pricing_policy.dart';
 
 abstract final class FixedProductPricingService {
-  static const int femalePriceKrw = 3000;
-  static const int malePriceKrw = 5000;
-  static const int otherPriceKrw = 3000;
-  static const int femaleHeavyPriceKrw = 5000;
-
-  static const Set<String> _femaleHeavyKeywords = <String>{
-    '패딩',
-    '코트',
-    '점퍼',
-    '무스탕',
-    '두꺼운 아우터',
-  };
+  static const ProductPricingPolicy _bandPolicy = BandProductPricingPolicy();
+  static const int femalePriceKrw = BandProductPricingPolicy.femalePriceKrw;
+  static const int malePriceKrw = BandProductPricingPolicy.malePriceKrw;
+  static const int otherPriceKrw = BandProductPricingPolicy.otherPriceKrw;
+  static const int femaleHeavyPriceKrw =
+      BandProductPricingPolicy.femaleHeavyPriceKrw;
 
   static int priceFor(BunjangClothingCategory? category) {
-    if (category == null) return otherPriceKrw;
-    if (category.gender == '남성의류') return malePriceKrw;
-    if (category.gender != '여성의류') return otherPriceKrw;
-    if (_femaleHeavyKeywords.any(
-      (keyword) =>
-          category.item.contains(keyword) ||
-          category.displayPath.contains(keyword),
-    )) {
-      return femaleHeavyPriceKrw;
-    }
-    return femalePriceKrw;
+    return _bandPolicy.priceFor(category);
   }
 }
