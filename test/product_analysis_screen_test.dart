@@ -32,8 +32,17 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('상품 1'), findsOneWidget);
-      expect(find.text('3,000원'), findsOneWidget);
+      expect(find.text('가격 미입력'), findsOneWidget);
+      expect(find.text('분석 필요'), findsOneWidget);
       expect(find.text('카테고리 미선택'), findsOneWidget);
+      final pendingCard = tester.widget<Card>(
+        find.byKey(const Key('product-analysis-item-group-1')),
+      );
+      final pendingShape = pendingCard.shape! as RoundedRectangleBorder;
+      expect(
+        pendingShape.side.color,
+        Theme.of(tester.element(find.byType(Card))).colorScheme.error,
+      );
 
       await tester.tap(find.byKey(const Key('edit-product-group-1')));
       await tester.pumpAndSettle();
@@ -61,6 +70,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('5,000원'), findsOneWidget);
+      expect(find.text('수동 확인 완료'), findsOneWidget);
+      final completedCard = tester.widget<Card>(
+        find.byKey(const Key('product-analysis-item-group-1')),
+      );
+      final completedShape = completedCard.shape! as RoundedRectangleBorder;
+      expect(completedShape.side.color, Colors.green.shade700);
       expect(find.text('여성의류 > 아우터 > 패딩'), findsOneWidget);
       expect(workspace.items.single.userContext, '라벨 표기 여성용');
       expect(learningRepository.directCorrectionCount, 1);
@@ -106,8 +121,40 @@ void main() {
           .widget<TextField>(find.byKey(const Key('product-price-field')))
           .controller!
           .text,
-      '12000',
+      '14000',
     );
+  });
+
+  testWidgets('gender tie-breaker is a yellow advisory, not a repair state', (
+    tester,
+  ) async {
+    final workspace = ProductAnalysisWorkspace()
+      ..syncGroups([_group()], sourceFolderPath: r'C:\photos');
+    workspace.updateItem(
+      workspace.items.single.copyWith(
+        autoFillStatus: ProductAutoFillStatus.reviewRequired,
+        autoFillMessage: '성별 단서가 없어 남성복으로 강제 할당했습니다.',
+        genderTieBreaker: true,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProductAnalysisScreen(
+          workspace: workspace,
+          onOpenExport: () {},
+          categoryRepository: const _CategoryRepository(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('성별 확인 권장'), findsOneWidget);
+    expect(find.text('수정 필요'), findsNothing);
+    final card = tester.widget<Card>(
+      find.byKey(const Key('product-analysis-item-group-1')),
+    );
+    final shape = card.shape! as RoundedRectangleBorder;
+    expect(shape.side.color, Colors.amber.shade800);
   });
 
   testWidgets('one product can auto-fill category size and tags', (
@@ -172,6 +219,40 @@ void main() {
     expect(edited.tags.split(' '), isNot(contains('M')));
   });
 
+  testWidgets('batch auto-fill stops after a provider-wide request error', (
+    tester,
+  ) async {
+    final workspace = ProductAnalysisWorkspace()
+      ..syncGroups([
+        for (var index = 1; index <= 5; index++)
+          _group(id: 'group-$index', displayOrder: index),
+      ], sourceFolderPath: r'C:\photos');
+    final analyzer = _UnavailableModelAnalyzer();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProductAnalysisScreen(
+          workspace: workspace,
+          onOpenExport: () {},
+          categoryRepository: const _CategoryRepository(),
+          autoFillAnalyzer: analyzer,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('auto-fill-all-products-button')));
+    await tester.pumpAndSettle();
+
+    expect(analyzer.calls, lessThanOrEqualTo(2));
+    expect(
+      find.text(
+        '전체 자동 입력을 중단했습니다: 상품 자동 입력 실패 '
+        '(HTTP 400: 추론 옵션 호환 오류)',
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('local learning review is read-only and exposes JSON', (
     tester,
   ) async {
@@ -210,10 +291,10 @@ void main() {
   });
 }
 
-ProductPhotoGroup _group() {
+ProductPhotoGroup _group({String id = 'group-1', int displayOrder = 1}) {
   return ProductPhotoGroup(
-    groupId: 'group-1',
-    displayOrder: 1,
+    groupId: id,
+    displayOrder: displayOrder,
     photos: [
       PhotoAsset(
         path: r'C:\photos\20260714_161040.jpg',
@@ -225,6 +306,19 @@ ProductPhotoGroup _group() {
     separationReason: 'test',
     userModified: false,
   );
+}
+
+final class _UnavailableModelAnalyzer implements ProductAutoFillAnalyzer {
+  int calls = 0;
+
+  @override
+  Future<ProductAutoFillResult> analyze(
+    ProductListing product,
+    List<BunjangClothingCategory> allowedCategories,
+  ) async {
+    calls++;
+    throw const ProductAutoFillException('상품 자동 입력 실패 (HTTP 400: 추론 옵션 호환 오류)');
+  }
 }
 
 class _CategoryRepository implements BunjangCategoryRepository {

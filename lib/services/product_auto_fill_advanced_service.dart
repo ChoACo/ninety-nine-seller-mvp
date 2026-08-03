@@ -215,7 +215,7 @@ final class OpenAiProductAutoFillAdvancedApi
     return <String, Object?>{
       'model': request.model,
       'store': false,
-      'reasoning': {'effort': 'none'},
+      'reasoning': {'effort': 'minimal'},
       'max_output_tokens': 120,
       'input': [
         {
@@ -282,7 +282,7 @@ final class OpenAiProductAutoFillAdvancedApi
     return <String, Object?>{
       'model': request.model,
       'store': false,
-      'reasoning': {'effort': 'none'},
+      'reasoning': {'effort': 'minimal'},
       'max_output_tokens': 180,
       'input': [
         {

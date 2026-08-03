@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "source": "user-confirmed-bunjang-clothing-category-metadata",
-  "confirmedCount": 58,
+  "confirmedCount": 61,
   "categories": [
     {"categoryId":"310300200","gender":"여성의류","category":"아우터","item":"패딩","displayPath":"여성의류 > 아우터 > 패딩"},
     {"categoryId":"310300100","gender":"여성의류","category":"아우터","item":"점퍼","displayPath":"여성의류 > 아우터 > 점퍼"},
@@ -60,6 +60,9 @@
     {"categoryId":"700600500","gender":"남성의류","category":"골프","item":"골프 남성 의류","displayPath":"남성의류 > 골프 > 골프 남성 의류"},
     {"categoryId":"700600400","gender":"여성의류","category":"골프","item":"골프 여성 의류","displayPath":"여성의류 > 골프 > 골프 여성 의류"},
     {"categoryId":"700700100","gender":"남성의류","category":"등산","item":"남성 등산복","displayPath":"남성의류 > 등산 > 남성 등산복"},
-    {"categoryId":"700700200","gender":"여성의류","category":"등산","item":"여성 등산복","displayPath":"여성의류 > 등산 > 여성 등산복"}
+    {"categoryId":"700700200","gender":"여성의류","category":"등산","item":"여성 등산복","displayPath":"여성의류 > 등산 > 여성 등산복"},
+    {"categoryId":"400070999","gender":"패션잡화","category":"모자","item":"기타 모자","displayPath":"패션잡화 > 모자 > 기타 모자"},
+    {"categoryId":"430100999","gender":"여성용 가방","category":"가방","item":"기타 여성용 가방","displayPath":"여성용 가방 > 가방 > 기타 여성용 가방"},
+    {"categoryId":"430200999","gender":"남성용 가방","category":"가방","item":"기타 남성용 가방","displayPath":"남성용 가방 > 가방 > 기타 남성용 가방"}
   ]
 }

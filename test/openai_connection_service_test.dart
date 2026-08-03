@@ -24,6 +24,8 @@ void main() {
           0,
         );
         request.response.statusCode = HttpStatus.ok;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('{"data":[{"id":"gpt-5-mini"}]}');
         await request.response.close();
         requestSeen.complete();
       });

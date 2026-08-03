@@ -1,14 +1,44 @@
 import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:ninety_nine_seller_mvp/models/hybrid_boundary.dart';
 import 'package:ninety_nine_seller_mvp/models/photo_asset.dart';
 import 'package:ninety_nine_seller_mvp/services/boundary_ai_api.dart';
 import 'package:ninety_nine_seller_mvp/services/fast_local_photo_grouping_service.dart';
 import 'package:ninety_nine_seller_mvp/services/hybrid_boundary_service.dart';
+import 'package:ninety_nine_seller_mvp/services/image_processing/image_worker_pool.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
 
 void main() {
+  test('boundary image provider prepares JPEG in the worker pool', () async {
+    final directory = await Directory.systemTemp.createTemp('boundary-worker-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}${Platform.pathSeparator}source.png');
+    await file.writeAsBytes(img.encodePng(img.Image(width: 1000, height: 500)));
+    final pool = ImageWorkerPool(
+      workerCount: 1,
+      maximumConcurrentDecodes: 1,
+      maximumQueuedTasks: 1,
+    );
+    addTearDown(pool.close);
+    final provider = LocalBoundaryImageProvider(workerPool: pool);
+
+    final bytes = await provider.compressedThumbnail(
+      PhotoAsset(
+        path: file.path,
+        fileName: 'source.png',
+        modifiedAt: await file.lastModified(),
+      ),
+    );
+
+    final decoded = img.decodeJpg(bytes);
+    expect(decoded, isNotNull);
+    expect(decoded!.width, 512);
+    expect(decoded.height, 256);
+  });
+
   test('API failure preserves the complete local grouping', () async {
     final local = const FastLocalPhotoGroupingService().group(_photos(10));
     final result = await HybridBoundaryService(

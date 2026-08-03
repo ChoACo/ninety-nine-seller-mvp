@@ -9,9 +9,13 @@ import 'package:ninety_nine_seller_mvp/models/product_auto_fill.dart';
 import 'package:ninety_nine_seller_mvp/models/product_listing.dart';
 import 'package:ninety_nine_seller_mvp/models/product_photo_group.dart';
 import 'package:ninety_nine_seller_mvp/models/product_recognition_learning.dart';
+import 'package:ninety_nine_seller_mvp/models/seller_work_mode.dart';
 import 'package:ninety_nine_seller_mvp/screens/excel_export_screen.dart';
 import 'package:ninety_nine_seller_mvp/services/bunjang_excel_export_service.dart';
+import 'package:ninety_nine_seller_mvp/services/bunjang_rpa/bunjang_automation_models.dart';
+import 'package:ninety_nine_seller_mvp/services/bunjang_rpa/bunjang_browser_automation_service.dart';
 import 'package:ninety_nine_seller_mvp/services/product_recognition_learning_service.dart';
+import 'package:ninety_nine_seller_mvp/services/product_pricing_policy.dart';
 
 void main() {
   testWidgets('a cancelled save picker still records the export attempt', (
@@ -132,26 +136,101 @@ void main() {
     pending.complete();
     await tester.pump();
   });
+
+  testWidgets('mass upload requires confirmation and forwards exported files', (
+    tester,
+  ) async {
+    final workspace = _readyWorkspace(workMode: SellerWorkMode.bunjang);
+    final automation = _FakeAutomation();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ExcelExportScreen(
+          workspace: workspace,
+          onOpenProductAnalysis: () {},
+          exportService: _FakeExportService(
+            <String>[],
+            result: r'C:\exports\products.xlsx',
+          ),
+          automationService: automation,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('export-excel-file-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('bunjang-mass-upload-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('전체 상품 등록 확인'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const Key('confirm-bunjang-registration-button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(automation.requests, hasLength(1));
+    expect(automation.requests.single.xlsxPath, r'C:\exports\products.xlsx');
+    expect(automation.requests.single.productCount, 1);
+    expect(automation.requests.single.confirmFinalRegistration, isTrue);
+    expect(automation.requests.single.imagePaths, <String>[
+      r'C:\photos\20260714_161040.jpg',
+    ]);
+  });
+
+  testWidgets('login connection and seller upload show distinct busy states', (
+    tester,
+  ) async {
+    final automation = _PendingAutomation();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ExcelExportScreen(
+          workspace: _readyWorkspace(workMode: SellerWorkMode.bunjang),
+          onOpenProductAnalysis: () {},
+          automationService: automation,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('connect-bunjang-session-button')));
+    await tester.pump();
+
+    expect(find.text('모바일 로그인 확인 중'), findsOneWidget);
+    expect(find.text('판매자센터 처리 중'), findsNothing);
+    automation.connection.complete(
+      const BunjangAutomationResult(
+        phase: BunjangAutomationPhase.sessionConnected,
+        message: '연결 완료',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('판매자센터 일괄등록'), findsOneWidget);
+  });
 }
 
-ProductAnalysisWorkspace _readyWorkspace() {
-  final workspace = ProductAnalysisWorkspace()
-    ..syncGroups([
-      ProductPhotoGroup(
-        groupId: 'group-1',
-        displayOrder: 1,
-        photos: [
-          PhotoAsset(
-            path: r'C:\photos\20260714_161040.jpg',
-            fileName: '20260714_161040.jpg',
-            modifiedAt: DateTime.utc(2026, 7, 14),
-          ),
-        ],
-        confidence: PhotoGroupConfidence.likely,
-        separationReason: 'test',
-        userModified: false,
-      ),
-    ], sourceFolderPath: r'C:\photos');
+ProductAnalysisWorkspace _readyWorkspace({
+  SellerWorkMode workMode = SellerWorkMode.band,
+}) {
+  final workspace =
+      ProductAnalysisWorkspace(
+        workMode: workMode,
+        pricingPolicy: workMode == SellerWorkMode.bunjang
+            ? const BunjangProductPricingPolicy()
+            : const BandProductPricingPolicy(),
+      )..syncGroups([
+        ProductPhotoGroup(
+          groupId: 'group-1',
+          displayOrder: 1,
+          photos: [
+            PhotoAsset(
+              path: r'C:\photos\20260714_161040.jpg',
+              fileName: '20260714_161040.jpg',
+              modifiedAt: DateTime.utc(2026, 7, 14),
+            ),
+          ],
+          confidence: PhotoGroupConfidence.likely,
+          separationReason: 'test',
+          userModified: false,
+        ),
+      ], sourceFolderPath: r'C:\photos');
   final ready = workspace.items.single
       .withCategory(_category, priceKrw: 3000)
       .copyWith(
@@ -252,4 +331,49 @@ final class _RecordingLearningRepository
     return const NoOpProductRecognitionLearningRepository()
         .activateProfileVersion(version);
   }
+}
+
+final class _FakeAutomation implements BunjangMassUploadAutomation {
+  final List<BunjangMassUploadRequest> requests = <BunjangMassUploadRequest>[];
+
+  @override
+  Future<void> clearSession() async {}
+
+  @override
+  Future<BunjangAutomationResult> connectSession() async =>
+      const BunjangAutomationResult(
+        phase: BunjangAutomationPhase.sessionConnected,
+        message: 'connected',
+      );
+
+  @override
+  Future<bool> hasSavedSession() async => true;
+
+  @override
+  Future<BunjangAutomationResult> register(
+    BunjangMassUploadRequest request,
+  ) async {
+    requests.add(request);
+    return const BunjangAutomationResult(
+      phase: BunjangAutomationPhase.submitted,
+      message: 'submitted',
+    );
+  }
+}
+
+final class _PendingAutomation implements BunjangMassUploadAutomation {
+  final connection = Completer<BunjangAutomationResult>();
+
+  @override
+  Future<void> clearSession() async {}
+
+  @override
+  Future<BunjangAutomationResult> connectSession() => connection.future;
+
+  @override
+  Future<bool> hasSavedSession() async => false;
+
+  @override
+  Future<BunjangAutomationResult> register(BunjangMassUploadRequest request) =>
+      throw UnimplementedError();
 }

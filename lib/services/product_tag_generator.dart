@@ -29,6 +29,20 @@ abstract final class ProductTagGenerator {
     return tags.join(' ');
   }
 
+  static String generateFromFacts(
+    ProductAutoFillResult result, {
+    required String? acceptedBrand,
+    required String? acceptedSize,
+  }) {
+    return _generate(<String?>[
+      acceptedBrand,
+      result.productType,
+      result.primaryColor,
+      acceptedSize,
+      ...result.features,
+    ]);
+  }
+
   static String replaceSize(
     String tags, {
     required String previousSize,
@@ -65,5 +79,17 @@ abstract final class ProductTagGenerator {
       value = String.fromCharCodes(runes.take(maximumTagLength));
     }
     return value;
+  }
+
+  static String _generate(Iterable<String?> candidates) {
+    final tags = <String>[];
+    final seen = <String>{};
+    for (final candidate in candidates) {
+      final normalized = _normalize(candidate);
+      if (normalized == null || !seen.add(normalized.toLowerCase())) continue;
+      tags.add(normalized);
+      if (tags.length == maximumTagCount) break;
+    }
+    return tags.join(' ');
   }
 }

@@ -1,4 +1,11 @@
-enum ProductAutoFillStatus { notRun, running, applied, reviewRequired, failed }
+enum ProductAutoFillStatus {
+  notRun,
+  running,
+  applied,
+  manualCompleted,
+  reviewRequired,
+  failed,
+}
 
 enum ProductListingField {
   productName,
@@ -84,6 +91,11 @@ final class ProductAutoFillResult {
     this.rawSize,
     this.fieldConfidences = const <String, double>{},
     this.photoRoles = const <String>[],
+    this.productNameDraft,
+    this.descriptionDraft,
+    this.tagsDraft,
+    this.strictCategoryAssignment = false,
+    this.genderTieBreaker = false,
   });
 
   final String productGroupId;
@@ -100,6 +112,11 @@ final class ProductAutoFillResult {
   final String? rawSize;
   final Map<String, double> fieldConfidences;
   final List<String> photoRoles;
+  final String? productNameDraft;
+  final String? descriptionDraft;
+  final String? tagsDraft;
+  final bool strictCategoryAssignment;
+  final bool genderTieBreaker;
   final ProductDetectedCondition detectedCondition;
   final List<String> features;
   final List<String> defects;
@@ -124,10 +141,14 @@ final class ProductAutoFillResult {
   }
 
   bool get hasReliableNormalizedSize {
-    return _normalizedText(rawSize) != null &&
-        normalizedSize != null &&
-        confidenceFor('rawSize') >= autoApplyFieldConfidence &&
-        confidenceFor('normalizedSize') >= autoApplyFieldConfidence;
+    // Gemini fact extraction can confidently normalize a readable size label
+    // while omitting the optional verbatim `rawSize` field. The normalized
+    // value is what is written to the listing, so do not reject it solely for
+    // that omission. When raw text is supplied, it must still clear review.
+    final raw = _normalizedText(rawSize);
+    return normalizedSize != null &&
+        confidenceFor('normalizedSize') >= autoApplyFieldConfidence &&
+        (raw == null || confidenceFor('rawSize') >= reviewFieldConfidence);
   }
 
   String? get reliableNormalizedSize =>
@@ -143,16 +164,27 @@ final class ProductAutoFillResult {
   }
 
   ProductAutoFillResult copyWith({
+    String? categoryId,
+    bool clearCategoryId = false,
+    List<String>? suggestedCategoryIds,
     String? size,
     String? brand,
     String? rawBrand,
     String? rawSize,
+    ProductDetectedGender? gender,
     Map<String, double>? fieldConfidences,
+    List<String>? photoRoles,
+    double? confidence,
+    String? productNameDraft,
+    String? descriptionDraft,
+    String? tagsDraft,
+    bool? strictCategoryAssignment,
+    bool? genderTieBreaker,
   }) {
     return ProductAutoFillResult(
       productGroupId: productGroupId,
-      categoryId: categoryId,
-      suggestedCategoryIds: suggestedCategoryIds,
+      categoryId: clearCategoryId ? null : categoryId ?? this.categoryId,
+      suggestedCategoryIds: suggestedCategoryIds ?? this.suggestedCategoryIds,
       size: size ?? this.size,
       brand: brand ?? this.brand,
       primaryColor: primaryColor,
@@ -161,14 +193,20 @@ final class ProductAutoFillResult {
       detectedCondition: detectedCondition,
       features: features,
       defects: defects,
-      confidence: confidence,
+      confidence: confidence ?? this.confidence,
       reviewReason: reviewReason,
       productType: productType,
-      gender: gender,
+      gender: gender ?? this.gender,
       rawBrand: rawBrand ?? this.rawBrand,
       rawSize: rawSize ?? this.rawSize,
       fieldConfidences: fieldConfidences ?? this.fieldConfidences,
-      photoRoles: photoRoles,
+      photoRoles: photoRoles ?? this.photoRoles,
+      productNameDraft: productNameDraft ?? this.productNameDraft,
+      descriptionDraft: descriptionDraft ?? this.descriptionDraft,
+      tagsDraft: tagsDraft ?? this.tagsDraft,
+      strictCategoryAssignment:
+          strictCategoryAssignment ?? this.strictCategoryAssignment,
+      genderTieBreaker: genderTieBreaker ?? this.genderTieBreaker,
     );
   }
 }

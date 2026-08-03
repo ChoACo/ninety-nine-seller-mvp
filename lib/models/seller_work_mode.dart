@@ -12,7 +12,7 @@ enum SellerWorkMode {
   String get displayLabel => '$shortLabel 모드';
 
   String get description => switch (this) {
-    SellerWorkMode.band => '밴드 작업용 사진을 분류합니다.',
+    SellerWorkMode.band => '밴드 가격으로 사진 분류, 상품 분석과 엑셀 내보내기를 준비합니다.',
     SellerWorkMode.bunjang => '번장 상품 분석과 엑셀 등록을 준비합니다.',
   };
 

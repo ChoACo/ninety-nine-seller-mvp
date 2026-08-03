@@ -18,7 +18,7 @@ void main() {
 
       expect(workspace.items, hasLength(1));
       expect(workspace.items.single.productName, '상품 1');
-      expect(workspace.items.single.priceKrw, 3000);
+      expect(workspace.items.single.priceKrw, 0);
       expect(workspace.items.single.categoryId, isNull);
       expect(workspace.items.single.isExportReady, isFalse);
 
@@ -101,6 +101,7 @@ void main() {
           'recommendedSize': 0.1,
           'color': 0.9,
         },
+        productNameDraft: 'AI가 임의로 작성한 상품명',
       ),
       const [_femalePadding],
     );
@@ -159,9 +160,9 @@ void main() {
     );
 
     final item = workspace.items.single;
-    expect(item.priceKrw, 14000);
+    expect(item.priceKrw, 16000);
     expect(item.detectedProductType, '가죽 자켓');
-    expect(item.description, contains('- 판매가 : 14,000원'));
+    expect(item.description, contains('- 판매가 : 16,000원'));
   });
 
   test('manual category size tags and price are never overwritten', () {
@@ -295,6 +296,60 @@ void main() {
     expect(item.autoFillMessage, contains('사이즈 후보 Free'));
   });
 
+  test(
+    'high-confidence category is retained for review on gender conflict',
+    () {
+      final workspace = ProductAnalysisWorkspace()
+        ..syncGroups([
+          _group('group-1', 1, 'front.jpg'),
+        ], sourceFolderPath: 'p');
+
+      workspace.applyAutoFill(
+        'group-1',
+        const ProductAutoFillResult(
+          productGroupId: 'group-1',
+          categoryId: '310260100',
+          suggestedCategoryIds: ['310260100'],
+          size: 'M',
+          rawSize: 'M',
+          brand: 'Nike',
+          rawBrand: 'NIKE',
+          productType: '반팔 티셔츠',
+          gender: ProductDetectedGender.male,
+          primaryColor: '블랙',
+          material: '면',
+          recommendedSize: null,
+          detectedCondition: ProductDetectedCondition.good,
+          features: [],
+          defects: [],
+          confidence: 0.95,
+          reviewReason: null,
+          fieldConfidences: {
+            'brand': 0.95,
+            'productType': 0.95,
+            'gender': 0.95,
+            'category': 0.96,
+            'rawSize': 0.95,
+            'normalizedSize': 0.95,
+            'recommendedSize': 0,
+            'color': 0.9,
+          },
+        ),
+        const [_femaleTShirt],
+      );
+
+      expect(workspace.items.single.categoryId, _femaleTShirt.categoryId);
+      expect(
+        workspace.items.single.autoFillStatus,
+        ProductAutoFillStatus.reviewRequired,
+      );
+      expect(
+        workspace.items.single.autoFillMessage,
+        contains('카테고리와 성별 근거가 충돌'),
+      );
+    },
+  );
+
   test('clear open-set label text is preserved without a hard-coded brand', () {
     final workspace = ProductAnalysisWorkspace()
       ..syncGroups([_group('group-1', 1, 'front.jpg')], sourceFolderPath: 'p');
@@ -386,6 +441,113 @@ void main() {
     expect(item.description, originalDescription);
     expect(item.autoFillStatus, ProductAutoFillStatus.reviewRequired);
   });
+
+  test(
+    'verified non-category facts still apply when gender leaves category unresolved',
+    () {
+      final workspace = ProductAnalysisWorkspace()
+        ..syncGroups([
+          _group('group-1', 1, 'front.jpg'),
+        ], sourceFolderPath: 'p');
+
+      workspace.applyAutoFill(
+        'group-1',
+        const ProductAutoFillResult(
+          productGroupId: 'group-1',
+          categoryId: null,
+          suggestedCategoryIds: ['310260100'],
+          size: 'M',
+          rawSize: 'M 095',
+          brand: 'Stone Island',
+          rawBrand: 'STONE ISLAND',
+          productType: '반팔 티셔츠',
+          gender: ProductDetectedGender.review,
+          primaryColor: '네이비',
+          material: '면',
+          recommendedSize: null,
+          detectedCondition: ProductDetectedCondition.good,
+          features: ['와펜'],
+          defects: [],
+          confidence: 0.95,
+          reviewReason: '성별 근거 부족',
+          fieldConfidences: {
+            'brand': 1,
+            'productType': 1,
+            'gender': 0.2,
+            'category': 0,
+            'rawSize': 1,
+            'normalizedSize': 0.9,
+            'recommendedSize': 0,
+            'color': 0.95,
+            'condition': 0.92,
+          },
+          productNameDraft: '[스톤아일랜드] 네이비 반팔 티셔츠 M',
+          descriptionDraft: '스톤아일랜드 네이비 반팔 티셔츠입니다.',
+          tagsDraft: '스톤아일랜드 반팔티셔츠 네이비 M',
+        ),
+        const [_femaleTShirt],
+      );
+
+      final item = workspace.items.single;
+      expect(item.categoryId, isNull);
+      expect(item.size, 'M');
+      expect(item.condition, 2);
+      expect(item.productName, '상품 1');
+      expect(item.description, '중고 의류 상품입니다. 사진으로 상태를 확인해 주세요.');
+      expect(item.tags, contains('반팔티셔츠'));
+      expect(item.tags, contains('네이비'));
+      expect(item.autoFillStatus, ProductAutoFillStatus.reviewRequired);
+      expect(item.autoFillMessage, contains('허용된 카테고리를 확정하지 못했습니다'));
+    },
+  );
+
+  test('strict male tie-breaker applies its category at confidence 0.49', () {
+    final workspace = ProductAnalysisWorkspace()
+      ..syncGroups([_group('group-1', 1, 'front.jpg')], sourceFolderPath: 'p');
+
+    workspace.applyAutoFill(
+      'group-1',
+      const ProductAutoFillResult(
+        productGroupId: 'group-1',
+        categoryId: '320210100',
+        suggestedCategoryIds: ['320210100'],
+        size: 'XL',
+        rawSize: 'XL',
+        brand: null,
+        productType: '반팔 티셔츠',
+        gender: ProductDetectedGender.male,
+        primaryColor: '블랙',
+        material: '면',
+        recommendedSize: null,
+        detectedCondition: ProductDetectedCondition.good,
+        features: [],
+        defects: [],
+        confidence: 0.49,
+        reviewReason: '남성복 최후 강제 할당',
+        fieldConfidences: {
+          'category': 0.49,
+          'gender': 0.49,
+          'rawSize': 0.9,
+          'normalizedSize': 0.9,
+        },
+        strictCategoryAssignment: true,
+        genderTieBreaker: true,
+        productNameDraft: '블랙 반팔 티셔츠 XL',
+        descriptionDraft: '블랙 반팔 티셔츠입니다.',
+      ),
+      const [_maleTShirt],
+    );
+
+    final item = workspace.items.single;
+    expect(item.categoryId, _maleTShirt.categoryId);
+    expect(item.gender, '남성의류');
+    expect(item.productName, '블랙 반팔 티셔츠 XL');
+    expect(item.autoFillConfidence, 0.49);
+    expect(item.genderTieBreaker, isTrue);
+    expect(item.autoFillStatus, ProductAutoFillStatus.reviewRequired);
+    expect(item.autoFillMessage, contains('남성복으로 강제 할당'));
+    expect(workspace.autoFillReviewCount, 0);
+  });
 }
 
 const _femalePadding = BunjangClothingCategory(
@@ -410,6 +572,14 @@ const _femaleJacket = BunjangClothingCategory(
   category: '아우터',
   item: '자켓',
   displayPath: '여성의류 > 아우터 > 자켓',
+);
+
+const _maleTShirt = BunjangClothingCategory(
+  categoryId: '320210100',
+  gender: '남성의류',
+  category: '상의',
+  item: '반팔 티셔츠',
+  displayPath: '남성의류 > 상의 > 반팔 티셔츠',
 );
 
 ProductPhotoGroup _group(String id, int order, String fileName) {

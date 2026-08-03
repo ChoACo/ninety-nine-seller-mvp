@@ -1,3 +1,5 @@
+// ignore_for_file: curly_braces_in_flow_control_structures
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -13,9 +15,11 @@ final class OpenAiCredentialException implements Exception {
   String toString() => message;
 }
 
-abstract interface class OpenAiCredentialReader {
+abstract interface class ApiKeyReader {
   Future<String?> read();
 }
+
+abstract interface class OpenAiCredentialReader implements ApiKeyReader {}
 
 abstract interface class OpenAiCredentialWriter {
   Future<bool> isConfigured();
@@ -34,6 +38,27 @@ abstract interface class OpenAiCredentialWriter {
 
 abstract interface class OpenAiCredentialStore
     implements OpenAiCredentialReader, OpenAiCredentialWriter {}
+
+/// Google AI credentials use the same Windows CurrentUser DPAPI boundary as
+/// OpenAI credentials, but are kept in a separate file so replacing either
+/// provider key never affects the other provider.
+abstract interface class GoogleAiCredentialReader implements ApiKeyReader {}
+
+abstract interface class GoogleAiCredentialWriter {
+  Future<bool> isConfigured();
+  Future<OpenAiCredentialMetadata> metadata();
+  Future<void> write(String apiKey);
+  Future<void> recordConnectionResult({
+    required bool succeeded,
+    required String message,
+  });
+  Future<void> delete();
+}
+
+abstract interface class GoogleAiCredentialStore
+    implements GoogleAiCredentialReader, GoogleAiCredentialWriter {}
+
+typedef GoogleAiCredentialMetadata = OpenAiCredentialMetadata;
 
 final class OpenAiCredentialMetadata {
   const OpenAiCredentialMetadata({
@@ -217,6 +242,132 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
   }
 }
 
+final class WindowsDpapiGoogleAiCredentialStore
+    implements GoogleAiCredentialStore {
+  WindowsDpapiGoogleAiCredentialStore({String? credentialPath})
+    : credentialPath = credentialPath ?? defaultCredentialPath();
+
+  final String credentialPath;
+  String get metadataPath => '$credentialPath.metadata.json';
+
+  static String defaultCredentialPath() {
+    final localAppData = Platform.environment['LOCALAPPDATA']?.trim();
+    if (localAppData == null || localAppData.isEmpty) {
+      throw const OpenAiCredentialException('Windows 사용자 설정 폴더를 찾지 못했습니다.');
+    }
+    return p.join(
+      localAppData,
+      'NinetyNineSeller',
+      'config',
+      'google_ai_key.dpapi',
+    );
+  }
+
+  @override
+  Future<bool> isConfigured() async {
+    if (!Platform.isWindows) return false;
+    final file = File(credentialPath);
+    return await file.exists() && await file.length() > 0;
+  }
+
+  @override
+  Future<OpenAiCredentialMetadata> metadata() async {
+    final configured = await isConfigured();
+    final file = File(metadataPath);
+    if (!await file.exists())
+      return OpenAiCredentialMetadata(configured: configured);
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      return decoded is Map
+          ? OpenAiCredentialMetadata.fromJson(
+              Map<String, Object?>.from(decoded),
+              configured: configured,
+            )
+          : OpenAiCredentialMetadata(configured: configured);
+    } on Object {
+      return OpenAiCredentialMetadata(configured: configured);
+    }
+  }
+
+  @override
+  Future<String?> read() async {
+    _requireWindows();
+    final file = File(credentialPath);
+    if (!await file.exists()) return null;
+    final protectedText = (await file.readAsString()).trim();
+    if (protectedText.isEmpty) return null;
+    return validateGoogleAiApiKey(
+      await _runDpapi(_unprotectScript, protectedText),
+    );
+  }
+
+  @override
+  Future<void> write(String apiKey) async {
+    _requireWindows();
+    final protectedText = await _runDpapi(
+      _protectScript,
+      validateGoogleAiApiKey(apiKey),
+    );
+    await _replaceFile(credentialPath, protectedText);
+    await _writeMetadata(
+      OpenAiCredentialMetadata(configured: true, changedAt: DateTime.now()),
+    );
+  }
+
+  @override
+  Future<void> recordConnectionResult({
+    required bool succeeded,
+    required String message,
+  }) async {
+    _requireWindows();
+    final current = await metadata();
+    await _writeMetadata(
+      OpenAiCredentialMetadata(
+        configured: current.configured,
+        changedAt: current.changedAt,
+        connectionSucceeded: succeeded,
+        connectionMessage: _safeMetadataMessage(message),
+        connectionCheckedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  Future<void> _writeMetadata(OpenAiCredentialMetadata value) =>
+      _replaceFile(metadataPath, jsonEncode(value.toJson()));
+
+  Future<void> _replaceFile(String path, String contents) async {
+    final file = File(path);
+    await file.parent.create(recursive: true);
+    final temporary = File(
+      '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    try {
+      await temporary.writeAsString(contents, encoding: utf8, flush: true);
+      if (await file.exists()) await file.delete();
+      await temporary.rename(file.path);
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+  }
+
+  @override
+  Future<void> delete() async {
+    _requireWindows();
+    for (final path in <String>[credentialPath, metadataPath]) {
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    }
+  }
+
+  void _requireWindows() {
+    if (!Platform.isWindows) {
+      throw const OpenAiCredentialException(
+        'Google AI 키 보관은 Windows에서만 지원합니다.',
+      );
+    }
+  }
+}
+
 String? _safeMetadataMessage(String? value) {
   final normalized = redactSensitiveText(
     value,
@@ -231,6 +382,21 @@ String redactSensitiveText(Object? value) {
   redacted = redacted.replaceAll(
     RegExp(r'\bsk-[A-Za-z0-9_-]{8,}', caseSensitive: false),
     'sk-***',
+  );
+  redacted = redacted.replaceAll(
+    RegExp(r'\b(?:AIza|AQ)[A-Za-z0-9_-]{18,}', caseSensitive: false),
+    'GoogleKey-***',
+  );
+  redacted = redacted.replaceAll(
+    RegExp(
+      r'data:image/[^;,\s]+;base64,[A-Za-z0-9+/=_-]+',
+      caseSensitive: false,
+    ),
+    'data:image/***',
+  );
+  redacted = redacted.replaceAll(
+    RegExp(r'\b[A-Za-z]:\\[^\r\n,;]+'),
+    '[local-path]',
   );
   redacted = redacted.replaceAll(
     RegExp(r'\bBearer\s+[^\s,;}\]]+', caseSensitive: false),
@@ -263,6 +429,31 @@ String validateOpenAiApiKey(String value) {
   final normalized = value.trim();
   if (!RegExp(r'^sk-[A-Za-z0-9_-]{20,}$').hasMatch(normalized)) {
     throw const OpenAiCredentialException('OpenAI API 키 형식이 올바르지 않습니다.');
+  }
+  return normalized;
+}
+
+String validateGoogleAiApiKey(String value) {
+  var normalized = value.trim();
+  final assignment = RegExp(
+    r'^(?:GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_AI_API_KEY)\s*=\s*',
+    caseSensitive: false,
+  ).firstMatch(normalized);
+  if (assignment != null) {
+    normalized = normalized.substring(assignment.end).trim();
+  }
+  if (normalized.length >= 2 &&
+      ((normalized.startsWith('"') && normalized.endsWith('"')) ||
+          (normalized.startsWith("'") && normalized.endsWith("'")))) {
+    normalized = normalized.substring(1, normalized.length - 1).trim();
+  }
+  final placeholder = normalized.toUpperCase();
+  if (normalized.length < 20 ||
+      normalized.length > 512 ||
+      RegExp(r'\s|[\x00-\x1F\x7F]').hasMatch(normalized) ||
+      placeholder.contains('YOUR_API_KEY') ||
+      placeholder == 'API_KEY') {
+    throw const OpenAiCredentialException('Google AI API 키 형식이 올바르지 않습니다.');
   }
   return normalized;
 }

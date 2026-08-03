@@ -1,3 +1,5 @@
+// ignore_for_file: curly_braces_in_flow_control_structures
+
 import 'package:flutter/foundation.dart';
 
 import '../catalog/bunjang_clothing_category.dart';
@@ -8,13 +10,16 @@ import '../services/product_tag_generator.dart';
 import 'product_auto_fill.dart';
 import 'product_listing.dart';
 import 'product_photo_group.dart';
+import 'seller_work_mode.dart';
 
 class ProductAnalysisWorkspace extends ChangeNotifier {
   ProductAnalysisWorkspace({
     this.pricingPolicy = const BandProductPricingPolicy(),
+    this.workMode = SellerWorkMode.band,
   });
 
   final ProductPricingPolicy pricingPolicy;
+  final SellerWorkMode workMode;
   List<ProductListing> _items = const <ProductListing>[];
   final Set<String> _deletedSourceSignatures = <String>{};
   String? _sourceFolderPath;
@@ -31,8 +36,9 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
   int get autoFillReviewCount => _items
       .where(
         (item) =>
-            item.autoFillStatus == ProductAutoFillStatus.reviewRequired ||
-            item.autoFillStatus == ProductAutoFillStatus.failed,
+            !item.genderTieBreaker &&
+            (item.autoFillStatus == ProductAutoFillStatus.reviewRequired ||
+                item.autoFillStatus == ProductAutoFillStatus.failed),
       )
       .length;
 
@@ -86,7 +92,10 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
           size: '',
           condition: 3,
           description: '중고 의류 상품입니다. 사진으로 상태를 확인해 주세요.',
-          priceKrw: pricingPolicy.defaultPriceKrw,
+          // A price is not known until a category is confirmed by automatic
+          // analysis or a user. Keep it empty in the UI instead of showing a
+          // mode default on products that still need review.
+          priceKrw: 0,
           tags: '',
         ),
       );
@@ -150,9 +159,9 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
           selected != null && _categoryMatchesGender(selected, result);
       final canApplyCategory =
           selected != null &&
-          categoryConfidence >=
-              ProductAutoFillResult.autoApplyFieldConfidence &&
-          categoryMatchesGender;
+          (result.strictCategoryAssignment ||
+              categoryConfidence >=
+                  ProductAutoFillResult.autoApplyFieldConfidence);
       final effectiveCategory = categoryIsManual
           ? allowedById[item.categoryId]
           : canApplyCategory
@@ -195,38 +204,61 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
         modelConfidence: result.fieldConfidences['brand'],
       );
       if (!item.manuallyEditedFields.contains(ProductListingField.tags) &&
-          effectiveCategory != null) {
+          (result.hasMediumConfidence || result.genderTieBreaker)) {
         updated = updated.copyWith(
-          tags: ProductTagGenerator.generate(
-            result,
-            effectiveCategory,
-            acceptedBrand: brandResolution.needsReview
-                ? null
-                : brandResolution.displayName,
-            acceptedSize: _validSize(updated.size),
-          ),
+          tags: effectiveCategory == null
+              ? ProductTagGenerator.generateFromFacts(
+                  result,
+                  acceptedBrand: brandResolution.needsReview
+                      ? null
+                      : brandResolution.displayName,
+                  acceptedSize: _validSize(updated.size),
+                )
+              : ProductTagGenerator.generate(
+                  result,
+                  effectiveCategory,
+                  acceptedBrand: brandResolution.needsReview
+                      ? null
+                      : brandResolution.displayName,
+                  acceptedSize: _validSize(updated.size),
+                ),
         );
       }
-      if (effectiveCategory != null && result.hasMediumConfidence) {
-        final draft = ProductDescriptionComposer.compose(
-          product: updated,
-          result: result,
-          category: effectiveCategory,
-          sellerNotice: _sellerNotice,
-        );
+      final condition = _conditionValue(result);
+      if (!item.manuallyEditedFields.contains(ProductListingField.condition) &&
+          result.confidenceFor('condition') >=
+              ProductAutoFillResult.autoApplyFieldConfidence &&
+          condition != null) {
+        updated = updated.copyWith(condition: condition);
+      }
+      if (result.hasMediumConfidence || result.genderTieBreaker) {
+        final draft = effectiveCategory == null
+            ? null
+            : ProductDescriptionComposer.compose(
+                product: updated,
+                result: result,
+                category: effectiveCategory,
+                sellerNotice: _sellerNotice,
+              );
         updated = updated.copyWith(
           productName:
               item.manuallyEditedFields.contains(
                 ProductListingField.productName,
               )
               ? item.productName
-              : draft.productName,
+              // Keep the established seller title rule (brand + color +
+              // category + size). AI facts feed the composer, but its
+              // free-form title draft must never replace that stable format.
+              : draft?.productName ?? item.productName,
           description:
               item.manuallyEditedFields.contains(
                 ProductListingField.description,
               )
               ? item.description
-              : draft.description,
+              // Restore the established DETAIL / SIZE / PRICE / NOTICE
+              // format. Gemini/OpenAI facts are used by the composer, but a
+              // free-form model draft must not replace the seller template.
+              : draft?.description ?? item.description,
         );
       }
 
@@ -251,6 +283,7 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
             ProductBrandStatus.unknown => '브랜드를 확인하지 못했습니다.',
             ProductBrandStatus.canonical || ProductBrandStatus.unbranded => '',
           },
+        if (result.genderTieBreaker) '성별 단서가 없어 남성복으로 강제 할당했습니다.',
         if (!result.hasMediumConfidence) '상품 상태와 특징의 전체 신뢰도가 낮습니다.',
       ]..removeWhere((issue) => issue.isEmpty);
       final needsReview = issues.isNotEmpty;
@@ -279,6 +312,7 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
             ? baseMessage
             : '$baseMessage 수동 ${preserved.join('·')} 값은 유지했습니다.',
         suggestedCategoryIds: suggestions,
+        genderTieBreaker: result.genderTieBreaker,
       );
     });
   }
@@ -338,10 +372,23 @@ class ProductAnalysisWorkspace extends ChangeNotifier {
     return normalized;
   }
 
+  static int? _conditionValue(ProductAutoFillResult result) {
+    return switch (result.detectedCondition) {
+      ProductDetectedCondition.nearUnused || ProductDetectedCondition.good => 2,
+      ProductDetectedCondition.lightWear => 3,
+      ProductDetectedCondition.normalWear => 4,
+      ProductDetectedCondition.defect => 5,
+      ProductDetectedCondition.review => null,
+    };
+  }
+
   static bool _categoryMatchesGender(
     BunjangClothingCategory category,
     ProductAutoFillResult result,
   ) {
+    if (category.gender != '여성의류' && category.gender != '남성의류') {
+      return true;
+    }
     if (result.confidenceFor('gender') <
         ProductAutoFillResult.autoApplyFieldConfidence) {
       return true;

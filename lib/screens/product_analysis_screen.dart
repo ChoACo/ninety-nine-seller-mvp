@@ -11,6 +11,9 @@ import '../models/product_analysis_workspace.dart';
 import '../models/product_listing.dart';
 import '../models/product_recognition_learning.dart';
 import '../services/openai_credential_store.dart';
+import '../services/caching_product_visual_fact_extractor.dart';
+import '../services/caching_product_auto_fill_api.dart';
+import '../services/image_processing/image_worker_pool.dart';
 import '../services/product_auto_fill_service.dart';
 import '../services/product_description_composer.dart';
 import '../services/product_recognition_learning_service.dart';
@@ -26,6 +29,7 @@ class ProductAnalysisScreen extends StatefulWidget {
     this.learningRepository,
     this.screenTitle = '상품 분석',
     this.exportActionLabel = '엑셀 내보내기',
+    this.imageWorkerPool,
   });
 
   final ProductAnalysisWorkspace workspace;
@@ -35,6 +39,7 @@ class ProductAnalysisScreen extends StatefulWidget {
   final ProductRecognitionLearningRepository? learningRepository;
   final String screenTitle;
   final String exportActionLabel;
+  final ImageWorkerPool? imageWorkerPool;
 
   @override
   State<ProductAnalysisScreen> createState() => _ProductAnalysisScreenState();
@@ -44,6 +49,8 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
   late final Future<List<BunjangClothingCategory>> _categories;
   late final ProductAutoFillAnalyzer _autoFillAnalyzer;
   late final ProductRecognitionLearningRepository _learningRepository;
+  late final ImageWorkerPool _imageWorkerPool;
+  late final bool _ownsImageWorkerPool;
   bool _batchAutoFillRunning = false;
   bool _learningReviewRunning = false;
 
@@ -51,11 +58,30 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
   void initState() {
     super.initState();
     _categories = widget.categoryRepository.load();
+    _ownsImageWorkerPool = widget.imageWorkerPool == null;
+    _imageWorkerPool = widget.imageWorkerPool ?? ImageWorkerPool();
     _autoFillAnalyzer =
-        widget.autoFillAnalyzer ?? OpenAiProductAutoFillAnalyzer();
+        widget.autoFillAnalyzer ??
+        HybridProductAutoFillAnalyzer(
+          visualFactExtractor: CachingProductVisualFactExtractor(
+            workerPool: _imageWorkerPool,
+          ),
+          textApi: CachingProductAutoFillApi(),
+          contextProvider: () => ProductAutoFillPipelineContext(
+            workMode: widget.workspace.workMode,
+            sellerNotice: widget.workspace.sellerNotice,
+            pricingDescription: widget.workspace.pricingDescription,
+          ),
+        );
     _learningRepository =
         widget.learningRepository ??
         const NoOpProductRecognitionLearningRepository();
+  }
+
+  @override
+  void dispose() {
+    if (_ownsImageWorkerPool) unawaited(_imageWorkerPool.close());
+    super.dispose();
   }
 
   @override
@@ -515,6 +541,8 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
                     };
                     candidate = candidate.copyWith(
                       manuallyEditedFields: manuallyEdited,
+                      autoFillStatus: ProductAutoFillStatus.manualCompleted,
+                      autoFillMessage: '수동 확인을 완료했습니다.',
                     );
                     if (!candidate.isExportReady) {
                       setDialogState(
@@ -577,7 +605,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     if (value != null) widget.workspace.setSellerNotice(value);
   }
 
-  Future<void> _autoFillOne(
+  Future<String?> _autoFillOne(
     ProductListing item,
     List<BunjangClothingCategory> categories, {
     bool showResult = true,
@@ -588,11 +616,18 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     );
     if (current == null ||
         current.autoFillStatus == ProductAutoFillStatus.running) {
-      return;
+      return null;
     }
     widget.workspace.markAutoFillRunning(current.id);
     try {
-      final result = await _autoFillAnalyzer.analyze(current, categories);
+      final result = await _autoFillAnalyzer
+          .analyze(current, categories)
+          .timeout(
+            const Duration(seconds: 90),
+            onTimeout: () => throw const ProductAutoFillException(
+              '자동 입력 분석 시간이 초과되었습니다. 다시 시도해 주세요.',
+            ),
+          );
       if (result.productGroupId != current.id) {
         throw const ProductAutoFillException('상품 그룹 응답이 일치하지 않습니다.');
       }
@@ -609,6 +644,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           SnackBar(content: Text(updated?.autoFillMessage ?? '자동 입력을 완료했습니다.')),
         );
       }
+      return null;
     } on Object catch (error) {
       final message = redactSensitiveText(error);
       widget.workspace.markAutoFillFailed(current.id, message);
@@ -617,6 +653,7 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           context,
         ).showSnackBar(SnackBar(content: Text(message)));
       }
+      return message;
     }
   }
 
@@ -751,11 +788,15 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     if (_batchAutoFillRunning) return;
     setState(() => _batchAutoFillRunning = true);
     var cursor = 0;
+    String? fatalError;
 
     Future<void> worker() async {
-      while (cursor < items.length) {
+      while (cursor < items.length && fatalError == null) {
         final item = items[cursor++];
-        await _autoFillOne(item, categories, showResult: false);
+        final error = await _autoFillOne(item, categories, showResult: false);
+        if (error != null && _isBatchFatalAutoFillFailure(error)) {
+          fatalError ??= error;
+        }
       }
     }
 
@@ -764,15 +805,23 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     ]);
     if (!mounted) return;
     setState(() => _batchAutoFillRunning = false);
+    final stopped = fatalError;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '전체 자동 입력 완료 · 적용 ${widget.workspace.autoFillAppliedCount}개 · '
-          '확인 필요 ${widget.workspace.autoFillReviewCount}개',
+          stopped != null
+              ? '전체 자동 입력을 중단했습니다: $stopped'
+              : '전체 자동 입력 완료 · 적용 ${widget.workspace.autoFillAppliedCount}개 · '
+                    '확인 필요 ${widget.workspace.autoFillReviewCount}개',
         ),
       ),
     );
   }
+
+  static bool _isBatchFatalAutoFillFailure(String message) =>
+      RegExp(r'HTTP\s*(?:400|401|403|404|429)').hasMatch(message) ||
+      message.contains('API 키') ||
+      message.contains('모델을 사용할 수 없습니다');
 
   Future<void> _deleteItem(ProductListing item) async {
     final confirmed =
@@ -824,9 +873,38 @@ class _ProductAnalysisCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isGenderTieBreaker = item.genderTieBreaker;
+    final isComplete =
+        !isGenderTieBreaker &&
+        item.isExportReady &&
+        (item.autoFillStatus == ProductAutoFillStatus.applied ||
+            item.autoFillStatus == ProductAutoFillStatus.manualCompleted);
+    final isRunning = item.autoFillStatus == ProductAutoFillStatus.running;
+    final statusColor = isGenderTieBreaker
+        ? Colors.amber.shade800
+        : isComplete
+        ? Colors.green.shade700
+        : isRunning
+        ? Theme.of(context).colorScheme.primary
+        : Theme.of(context).colorScheme.error;
+    final statusLabel = isGenderTieBreaker
+        ? '성별 확인 권장'
+        : isComplete
+        ? item.autoFillStatus == ProductAutoFillStatus.manualCompleted
+              ? '수동 확인 완료'
+              : '자동 입력 완료'
+        : isRunning
+        ? '자동 입력 중'
+        : item.autoFillStatus == ProductAutoFillStatus.notRun
+        ? '분석 필요'
+        : '수정 필요';
     return Card(
       key: Key('product-analysis-item-${item.id}'),
       margin: const EdgeInsets.only(bottom: 14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: statusColor, width: 2),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(18),
         child: Row(
@@ -867,10 +945,28 @@ class _ProductAnalysisCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        '${_ProductAnalysisScreenState._formatPrice(item.priceKrw)}원',
-                        style: Theme.of(context).textTheme.titleLarge,
+                        item.priceKrw > 0
+                            ? '${_ProductAnalysisScreenState._formatPrice(item.priceKrw)}원'
+                            : '가격 미입력',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: item.priceKrw > 0 ? null : statusColor,
+                        ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 8),
+                  Chip(
+                    avatar: Icon(
+                      isGenderTieBreaker
+                          ? Icons.warning_amber_outlined
+                          : isComplete
+                          ? Icons.check_circle_outline
+                          : Icons.error_outline,
+                      size: 18,
+                      color: statusColor,
+                    ),
+                    label: Text(statusLabel),
+                    side: BorderSide(color: statusColor),
                   ),
                   const SizedBox(height: 8),
                   Text(item.categoryDisplayPath ?? '카테고리 미선택'),

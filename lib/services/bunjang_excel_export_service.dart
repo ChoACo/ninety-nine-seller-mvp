@@ -141,7 +141,7 @@ class BunjangExcelExportService {
     updated = _writeText(updated, 'Z$row', '포함');
     updated = _writeText(updated, 'AD$row', '불가능');
     if (item.tags.trim().isNotEmpty) {
-      updated = _writeText(updated, 'AG$row', item.tags.trim());
+      updated = _writeText(updated, 'AG$row', _formatTags(item.tags));
     }
     updated = _writeText(
       updated,
@@ -150,6 +150,18 @@ class BunjangExcelExportService {
     );
     updated = _writeNumber(updated, 'AI$row', '1');
     return updated;
+  }
+
+  /// The marketplace template treats each search keyword as a hashtag. Keep
+  /// manual and AI-generated input compatible while ensuring exported values
+  /// consistently use "#태그 #태그" notation.
+  static String _formatTags(String source) {
+    return source
+        .split(RegExp(r'[#\s,/\\|]+'))
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .map((value) => '#$value')
+        .join(' ');
   }
 
   static String _writeText(String xml, String cell, String value) {

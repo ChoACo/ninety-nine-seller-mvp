@@ -1,45 +1,41 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:image/image.dart' as img;
-
 import '../config/hybrid_boundary_config.dart';
 import '../models/hybrid_boundary.dart';
 import '../models/local_photo_grouping.dart';
 import '../models/photo_asset.dart';
+import '../models/ai_pipeline_metrics.dart';
 import 'boundary_ai_api.dart';
+import 'boundary_escalation_policy.dart';
 import 'fast_local_photo_grouping_service.dart';
+import 'image_processing/image_processing_models.dart';
+import 'image_processing/image_worker_pool.dart';
 import 'openai_credential_store.dart';
-import 'thumbnail_service.dart';
 
 abstract interface class BoundaryImageProvider {
   Future<Uint8List> compressedThumbnail(PhotoAsset photo);
 }
 
 final class LocalBoundaryImageProvider implements BoundaryImageProvider {
-  LocalBoundaryImageProvider({PhotoThumbnailProvider? thumbnailProvider})
-    : thumbnailProvider =
-          thumbnailProvider ?? ThumbnailService(targetWidth: 512);
+  LocalBoundaryImageProvider({ImageWorkerPool? workerPool})
+    : workerPool = workerPool ?? ImageWorkerPool();
 
-  final PhotoThumbnailProvider thumbnailProvider;
+  final ImageWorkerPool workerPool;
 
   @override
   Future<Uint8List> compressedThumbnail(PhotoAsset photo) async {
-    final png = await thumbnailProvider.loadThumbnail(photo);
-    final decoded = img.decodePng(png);
-    if (decoded == null) {
+    try {
+      final prepared = await workerPool.process(
+        ImageProcessingTask(
+          filePath: photo.path,
+          purpose: ImageProcessingPurpose.boundaryAnalysis,
+        ),
+      );
+      return prepared.jpegBytes;
+    } on Object {
       throw const FormatException('AI 경계용 썸네일을 만들지 못했습니다.');
     }
-    final longest = math.max(decoded.width, decoded.height);
-    final analysis = longest <= 512
-        ? decoded
-        : img.copyResize(
-            decoded,
-            width: decoded.width >= decoded.height ? 512 : null,
-            height: decoded.height > decoded.width ? 512 : null,
-            interpolation: img.Interpolation.average,
-          );
-    return Uint8List.fromList(img.encodeJpg(analysis, quality: 70));
   }
 }
 
@@ -50,25 +46,30 @@ abstract interface class HybridBoundaryResolver {
 final class HybridBoundaryService implements HybridBoundaryResolver {
   HybridBoundaryService({
     BoundaryAiApi? api,
-    OpenAiCredentialReader? credentialReader,
+    ApiKeyReader? credentialReader,
     BoundaryImageProvider? imageProvider,
     String? model,
+    BoundaryEscalationPolicy? escalationPolicy,
     this.maximumConcurrentRequests =
         HybridBoundaryConfig.maximumConcurrentApiRequests,
-  }) : api = api ?? OpenAiBoundaryApi(),
+  }) : api = api ?? GeminiBoundaryApi(),
        credentialReader =
-           credentialReader ?? WindowsDpapiOpenAiCredentialStore(),
+           credentialReader ?? WindowsDpapiGoogleAiCredentialStore(),
        imageProvider = imageProvider ?? LocalBoundaryImageProvider(),
-       model = model ?? HybridBoundaryConfig.model;
+       model = model ?? HybridBoundaryConfig.model,
+       escalationPolicy = escalationPolicy ?? BoundaryEscalationPolicy();
 
   final BoundaryAiApi api;
-  final OpenAiCredentialReader credentialReader;
+  final ApiKeyReader credentialReader;
   final BoundaryImageProvider imageProvider;
   final String model;
   final int maximumConcurrentRequests;
+  final BoundaryEscalationPolicy escalationPolicy;
 
   @override
   Future<HybridBoundaryResult> resolve(FastLocalGroupingResult local) async {
+    final stopwatch = Stopwatch()..start();
+    escalationPolicy.startAnalysis();
     final ambiguous = local.boundaries
         .where((boundary) => boundary.needsReview)
         .toList(growable: false);
@@ -109,6 +110,10 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
     var requests = 0;
     var inputTokens = 0;
     var outputTokens = 0;
+    var inputImages = 0;
+    var retries = 0;
+    var failures = 0;
+    var http429 = 0;
     String? lastError;
     var cursor = 0;
 
@@ -118,13 +123,34 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
         try {
           final request = await _requestFor(local, candidate);
           requests++;
-          final response = await api.classify(request, apiKey: key!);
+          inputImages += request.images.length;
+          var response = await api.classify(request, apiKey: key!);
           inputTokens += response.inputTokens;
           outputTokens += response.outputTokens;
-          final decision = response.decision;
+          var decision = response.decision;
           final localDecision = candidate.selected
               ? ProductBoundaryDecision.newProduct
               : ProductBoundaryDecision.sameProduct;
+          final escalationKey =
+              '${request.boundaryId}|${request.model}|'
+              '${escalationPolicy.model}|${HybridBoundaryConfig.promptVersion}';
+          if (escalationPolicy.tryReserve(
+            cacheKey: escalationKey,
+            confidence: decision.confidence,
+            changesGrouping: decision.decision != localDecision,
+            validJsonResponse: true,
+          )) {
+            retries++;
+            requests++;
+            inputImages += request.images.length;
+            response = await api.classify(
+              request.copyWith(model: escalationPolicy.model),
+              apiKey: key,
+            );
+            inputTokens += response.inputTokens;
+            outputTokens += response.outputTokens;
+            decision = response.decision;
+          }
           final canApply =
               decision.decision != ProductBoundaryDecision.uncertain &&
               decision.confidence >= HybridBoundaryConfig.aiApplyConfidence;
@@ -150,6 +176,8 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
             );
           }
         } on Object catch (error) {
+          failures++;
+          if (error.toString().contains('HTTP 429')) http429++;
           lastError = redactSensitiveText(error);
         }
       }
@@ -176,7 +204,7 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
       for (final boundary in boundaries)
         if (boundary.needsReview) boundary.splitBeforeIndex,
     };
-    return HybridBoundaryResult(
+    final result = HybridBoundaryResult(
       groups: changes.isEmpty
           ? local.groups
           : FastLocalPhotoGroupingService.buildGroups(
@@ -197,10 +225,31 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
         apiRequests: requests,
         inputTokens: inputTokens,
         outputTokens: outputTokens,
+        retries: retries,
+        failures: failures,
+        http429: http429,
         model: model,
         lastError: lastError,
       ),
     );
+    stopwatch.stop();
+    AiPipelineMetricsRegistry.instance.record(
+      AiPipelineMetricEvent(
+        provider: 'google',
+        model: model,
+        stage: AiPipelineStage.photoBoundary,
+        apiRequests: requests,
+        inputImages: inputImages,
+        inputTokens: inputTokens,
+        outputTokens: outputTokens,
+        retries: retries,
+        http429: http429,
+        successes: requests - failures,
+        failures: failures,
+        elapsed: stopwatch.elapsed,
+      ),
+    );
+    return result;
   }
 
   Future<BoundaryAiRequest> _requestFor(
@@ -233,6 +282,7 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
     }
     return BoundaryAiRequest(
       boundaryId: _boundaryId(local, split),
+      boundaryIndex: split,
       localDecision: boundary.selected
           ? ProductBoundaryDecision.newProduct
           : ProductBoundaryDecision.sameProduct,

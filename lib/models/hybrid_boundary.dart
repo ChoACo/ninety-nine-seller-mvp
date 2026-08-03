@@ -50,15 +50,25 @@ final class BoundaryAiImage {
 final class BoundaryAiRequest {
   const BoundaryAiRequest({
     required this.boundaryId,
+    this.boundaryIndex = 0,
     required this.localDecision,
     required this.model,
     required this.images,
   });
 
   final String boundaryId;
+  final int boundaryIndex;
   final ProductBoundaryDecision localDecision;
   final String model;
   final List<BoundaryAiImage> images;
+
+  BoundaryAiRequest copyWith({String? model}) => BoundaryAiRequest(
+    boundaryId: boundaryId,
+    boundaryIndex: boundaryIndex,
+    localDecision: localDecision,
+    model: model ?? this.model,
+    images: images,
+  );
 }
 
 final class BoundaryAiDecision {
@@ -122,6 +132,9 @@ final class HybridBoundaryUsage {
     this.apiRequests = 0,
     this.inputTokens = 0,
     this.outputTokens = 0,
+    this.retries = 0,
+    this.failures = 0,
+    this.http429 = 0,
     this.model,
     this.lastError,
   });
@@ -131,6 +144,9 @@ final class HybridBoundaryUsage {
   final int apiRequests;
   final int inputTokens;
   final int outputTokens;
+  final int retries;
+  final int failures;
+  final int http429;
   final String? model;
   final String? lastError;
 

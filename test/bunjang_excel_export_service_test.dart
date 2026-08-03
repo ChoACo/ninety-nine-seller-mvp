@@ -16,7 +16,7 @@ void main() {
     ).readAsStringSync();
     final categories = AssetBunjangCategoryRepository.parse(source);
 
-    expect(categories, hasLength(58));
+    expect(categories, hasLength(61));
     expect(
       categories
           .firstWhere((category) => category.categoryId == '310300200')
@@ -28,6 +28,24 @@ void main() {
           .firstWhere((category) => category.categoryId == '320210100')
           .displayPath,
       '남성의류 > 상의 > 반팔 티셔츠',
+    );
+    expect(
+      categories
+          .firstWhere((category) => category.categoryId == '400070999')
+          .displayPath,
+      '패션잡화 > 모자 > 기타 모자',
+    );
+    expect(
+      categories
+          .firstWhere((category) => category.categoryId == '430100999')
+          .displayPath,
+      '여성용 가방 > 가방 > 기타 여성용 가방',
+    );
+    expect(
+      categories
+          .firstWhere((category) => category.categoryId == '430200999')
+          .displayPath,
+      '남성용 가방 > 가방 > 기타 남성용 가방',
     );
   });
 
@@ -51,6 +69,7 @@ void main() {
         ),
         price: 3000,
         fileName: '20260714_161040.jpg',
+        tags: '라코스테 #반팔, 폴로',
       ),
       _listing(
         id: 'male-top',
@@ -107,6 +126,7 @@ void main() {
     expect(xml, contains('20260714_161042.jpg'));
     expect(xml, contains('20260714_161044.jpg'));
     expect(xml, contains('불가능'));
+    expect(xml, contains('#라코스테 #반팔 #폴로'));
   });
 
   test('export rejects products with missing category', () async {
@@ -160,6 +180,7 @@ ProductListing _listing({
   required BunjangClothingCategory category,
   required int price,
   required String fileName,
+  String tags = '',
 }) {
   final photo = PhotoAsset(
     path: 'C:\\photos\\$fileName',
@@ -181,7 +202,7 @@ ProductListing _listing({
     condition: 3,
     description: '중고 의류 상품입니다. 사진으로 상태를 확인해 주세요.',
     priceKrw: price,
-    tags: '',
+    tags: tags,
   );
 }
 

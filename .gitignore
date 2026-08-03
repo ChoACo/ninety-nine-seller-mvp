@@ -35,6 +35,7 @@ media/
 reports/
 exports/
 outputs/
+tool/bunjang_rpa/node_modules/
 
 # Windows platform-generated files.
 windows/flutter/ephemeral/

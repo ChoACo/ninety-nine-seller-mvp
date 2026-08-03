@@ -51,7 +51,7 @@ final class BandProductPricingPolicy implements ProductPricingPolicy {
 final class BunjangProductPricingPolicy implements ProductPricingPolicy {
   const BunjangProductPricingPolicy();
 
-  static const int priceIncreaseKrw = 4000;
+  static const int priceIncreaseKrw = 6000;
   static const int _baseDefaultPriceKrw = 3000;
 
   static const Map<String, int> _outerwearProductTypePrices = <String, int>{
@@ -85,7 +85,7 @@ final class BunjangProductPricingPolicy implements ProductPricingPolicy {
 
   @override
   String get description =>
-      '번장 가격표에 전체 4,000원 인상액을 적용합니다. '
+      '번장 가격표에 전체 6,000원 인상액을 적용합니다. '
       '가격을 직접 수정한 상품은 변경하지 않습니다.';
 
   @override

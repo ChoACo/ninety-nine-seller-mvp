@@ -1,20 +1,28 @@
+// ignore_for_file: curly_braces_in_flow_control_structures
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:image/image.dart' as img;
-
 import '../catalog/bunjang_clothing_category.dart';
 import '../config/product_auto_fill_config.dart';
+import '../config/ai_model_policy.dart';
 import '../models/photo_asset.dart';
 import '../models/product_auto_fill.dart';
 import '../models/product_listing.dart';
+import '../models/product_visual_facts.dart';
+import '../models/ai_pipeline_metrics.dart';
+import '../models/seller_work_mode.dart';
 import 'openai_credential_store.dart';
+import 'caching_product_visual_fact_extractor.dart';
+import 'image_processing/image_processing_models.dart';
+import 'image_processing/image_worker_pool.dart';
 import 'product_auto_fill_advanced_service.dart';
 import 'product_description_normalizer.dart';
-import 'thumbnail_service.dart';
+import 'product_visual_fact_service.dart';
+import 'strict_product_classification_service.dart';
 
 abstract interface class ProductAutoFillAnalyzer {
   Future<ProductAutoFillResult> analyze(
@@ -46,6 +54,13 @@ final class ProductAutoFillRequest {
     this.userSize,
     this.userCondition,
     this.userContext = '',
+    this.visualFacts,
+    this.workMode = SellerWorkMode.band,
+    this.sellerNotice = '',
+    this.pricingDescription = '',
+    this.strictGender,
+    this.strictGenderRule,
+    this.strictGenderConfidence,
   });
 
   final String productGroupId;
@@ -57,6 +72,13 @@ final class ProductAutoFillRequest {
   final String? userSize;
   final int? userCondition;
   final String userContext;
+  final ProductVisualFacts? visualFacts;
+  final SellerWorkMode workMode;
+  final String sellerNotice;
+  final String pricingDescription;
+  final String? strictGender;
+  final String? strictGenderRule;
+  final double? strictGenderConfidence;
 }
 
 abstract interface class ProductAutoFillApi {
@@ -88,61 +110,30 @@ final class LocalProductAutoFillImageProvider
         ProductAutoFillContactSheetProvider,
         ProductAutoFillRecoveryImageProvider,
         ProductAutoFillTemporaryCache {
-  LocalProductAutoFillImageProvider({
-    PhotoThumbnailProvider? thumbnailProvider,
-    PhotoThumbnailProvider? roleThumbnailProvider,
-    PhotoThumbnailProvider? recoveryThumbnailProvider,
-  }) : thumbnailProvider =
-           thumbnailProvider ?? ThumbnailService(targetWidth: 1024),
-       roleThumbnailProvider =
-           roleThumbnailProvider ?? ThumbnailService(targetWidth: 320),
-       recoveryThumbnailProvider =
-           recoveryThumbnailProvider ?? ThumbnailService(targetWidth: 1600);
+  LocalProductAutoFillImageProvider({ImageWorkerPool? workerPool})
+    : workerPool = workerPool ?? ImageWorkerPool();
 
-  final PhotoThumbnailProvider thumbnailProvider;
-  final PhotoThumbnailProvider roleThumbnailProvider;
-  final PhotoThumbnailProvider recoveryThumbnailProvider;
-  static final _AsyncPermitPool _decodePool = _AsyncPermitPool(2);
+  final ImageWorkerPool workerPool;
+  final Map<String, Future<PreparedImage>> _prepared =
+      <String, Future<PreparedImage>>{};
 
-  @override
-  Future<Uint8List> compressedImage(PhotoAsset photo) =>
-      _decodePool.run(() async {
-        final png = await thumbnailProvider.loadThumbnail(photo);
-        final decoded = img.decodePng(png);
-        if (decoded == null) {
-          throw const ProductAutoFillException('상품 자동 입력용 이미지를 만들지 못했습니다.');
-        }
-        final longest = math.max(decoded.width, decoded.height);
-        final resized = longest <= 1024
-            ? decoded
-            : img.copyResize(
-                decoded,
-                width: decoded.width >= decoded.height ? 1024 : null,
-                height: decoded.height > decoded.width ? 1024 : null,
-                interpolation: img.Interpolation.average,
-              );
-        return Uint8List.fromList(img.encodeJpg(resized, quality: 76));
-      });
+  Future<PreparedImage> _prepare(
+    PhotoAsset photo,
+    ImageProcessingPurpose purpose,
+  ) => _prepared.putIfAbsent(
+    '${photo.stableId}|${purpose.name}',
+    () => workerPool.process(
+      ImageProcessingTask(filePath: photo.path, purpose: purpose),
+    ),
+  );
 
   @override
-  Future<Uint8List> recoveryImage(PhotoAsset photo) =>
-      _decodePool.run(() async {
-        final png = await recoveryThumbnailProvider.loadThumbnail(photo);
-        final decoded = img.decodePng(png);
-        if (decoded == null) {
-          throw const ProductAutoFillException('상품 라벨 재분석 이미지를 만들지 못했습니다.');
-        }
-        final longest = math.max(decoded.width, decoded.height);
-        final resized = longest <= 1600
-            ? decoded
-            : img.copyResize(
-                decoded,
-                width: decoded.width >= decoded.height ? 1600 : null,
-                height: decoded.height > decoded.width ? 1600 : null,
-                interpolation: img.Interpolation.average,
-              );
-        return Uint8List.fromList(img.encodeJpg(resized, quality: 84));
-      });
+  Future<Uint8List> compressedImage(PhotoAsset photo) async =>
+      (await _prepare(photo, ImageProcessingPurpose.aiAnalysis)).jpegBytes;
+
+  @override
+  Future<Uint8List> recoveryImage(PhotoAsset photo) async =>
+      (await _prepare(photo, ImageProcessingPurpose.recovery)).jpegBytes;
 
   @override
   Future<Uint8List> buildContactSheet(List<PhotoAsset> photos) async {
@@ -150,92 +141,18 @@ final class LocalProductAutoFillImageProvider
     if (sources.isEmpty) {
       throw const ProductAutoFillException('상품 사진 연락판을 만들 수 없습니다.');
     }
-    final thumbnails = List<img.Image?>.filled(sources.length, null);
-    var cursor = 0;
-
-    Future<void> worker() async {
-      while (cursor < sources.length) {
-        final index = cursor++;
-        thumbnails[index] = await _decodePool.run(() async {
-          final png = await roleThumbnailProvider.loadThumbnail(sources[index]);
-          final decoded = img.decodePng(png);
-          if (decoded == null) {
-            throw const ProductAutoFillException('상품 사진 연락판을 만들 수 없습니다.');
-          }
-          return decoded;
-        });
-      }
-    }
-
-    await Future.wait([
-      for (var index = 0; index < math.min(2, sources.length); index++)
-        worker(),
-    ]);
-
-    const tileWidth = 300;
-    const tileHeight = 250;
-    const labelHeight = 34;
-    final columns = math.min(3, sources.length);
-    final rows = (sources.length / columns).ceil();
-    final sheet = img.Image(
-      width: columns * tileWidth,
-      height: rows * tileHeight,
-      numChannels: 3,
+    final prepared = await workerPool.process(
+      ImageProcessingTask(
+        filePath: sources.first.path,
+        additionalFilePaths: [for (final photo in sources.skip(1)) photo.path],
+        purpose: ImageProcessingPurpose.contactSheet,
+      ),
     );
-    img.fill(sheet, color: img.ColorRgb8(245, 245, 245));
-    for (var index = 0; index < thumbnails.length; index++) {
-      final source = thumbnails[index]!;
-      final column = index % columns;
-      final row = index ~/ columns;
-      final originX = column * tileWidth;
-      final originY = row * tileHeight;
-      img.fillRect(
-        sheet,
-        x1: originX,
-        y1: originY,
-        x2: originX + tileWidth - 1,
-        y2: originY + labelHeight - 1,
-        color: img.ColorRgb8(30, 30, 30),
-      );
-      img.drawString(
-        sheet,
-        'photo-${index + 1}',
-        font: img.arial24,
-        x: originX + 8,
-        y: originY + 5,
-        color: img.ColorRgb8(255, 255, 255),
-      );
-      const maximumWidth = tileWidth - 12;
-      const maximumHeight = tileHeight - labelHeight - 12;
-      final scale = math.min(
-        maximumWidth / source.width,
-        maximumHeight / source.height,
-      );
-      final resized = img.copyResize(
-        source,
-        width: math.max(1, (source.width * scale).round()),
-        height: math.max(1, (source.height * scale).round()),
-        interpolation: img.Interpolation.average,
-      );
-      final imageX = originX + (tileWidth - resized.width) ~/ 2;
-      final imageY =
-          originY + labelHeight + (maximumHeight - resized.height) ~/ 2 + 6;
-      img.compositeImage(sheet, resized, dstX: imageX, dstY: imageY);
-    }
-    return Uint8List.fromList(img.encodeJpg(sheet, quality: 78));
+    return prepared.jpegBytes;
   }
 
   @override
-  void clearTemporaryCache() {
-    thumbnailProvider.clear();
-    if (!identical(thumbnailProvider, roleThumbnailProvider)) {
-      roleThumbnailProvider.clear();
-    }
-    if (!identical(thumbnailProvider, recoveryThumbnailProvider) &&
-        !identical(roleThumbnailProvider, recoveryThumbnailProvider)) {
-      recoveryThumbnailProvider.clear();
-    }
-  }
+  void clearTemporaryCache() => _prepared.clear();
 }
 
 final class OpenAiProductAutoFillAnalyzer implements ProductAutoFillAnalyzer {
@@ -495,7 +412,14 @@ final class OpenAiProductAutoFillAnalyzer implements ProductAutoFillAnalyzer {
         addCandidate(candidate);
       }
     }
-    if (candidates.isEmpty) return initial;
+    // Photo roles come from the first model pass. If it could not label a
+    // close-up, still retry from the prepared evidence set instead of
+    // skipping brand/size recovery for the entire product.
+    if (candidates.isEmpty) {
+      for (final candidate in prepared) {
+        addCandidate(candidate);
+      }
+    }
 
     try {
       final recoveryImages = await _prepareRecoveryImages(candidates.take(3));
@@ -530,20 +454,17 @@ final class OpenAiProductAutoFillAnalyzer implements ProductAutoFillAnalyzer {
         rawBrand = recovered.rawBrand;
         confidences['brand'] = recoveredBrandConfidence;
       }
-      final recoveredRawSizeConfidence =
-          recovered.fieldConfidences['rawSize'] ?? 0;
       final recoveredNormalizedSizeConfidence =
           recovered.fieldConfidences['normalizedSize'] ?? 0;
       if (recoverSize &&
           recovered.normalizedSize != null &&
-          recovered.rawSize != null &&
-          recoveredRawSizeConfidence >=
-              ProductAutoFillResult.autoApplyFieldConfidence &&
           recoveredNormalizedSizeConfidence >=
               ProductAutoFillResult.autoApplyFieldConfidence) {
         normalizedSize = recovered.normalizedSize;
         rawSize = recovered.rawSize;
-        confidences['rawSize'] = recoveredRawSizeConfidence;
+        if (rawSize != null) {
+          confidences['rawSize'] = recovered.fieldConfidences['rawSize'] ?? 0;
+        }
         confidences['normalizedSize'] = recoveredNormalizedSizeConfidence;
       }
       if (brand == null &&
@@ -665,6 +586,204 @@ final class OpenAiProductAutoFillAnalyzer implements ProductAutoFillAnalyzer {
   }
 }
 
+/// Production pipeline: Gemini receives the selected product images; OpenAI
+/// receives only the validated JSON facts plus the active selling context.
+final class HybridProductAutoFillAnalyzer implements ProductAutoFillAnalyzer {
+  HybridProductAutoFillAnalyzer({
+    ProductVisualFactExtractor? visualFactExtractor,
+    ProductAutoFillApi? textApi,
+    OpenAiCredentialReader? openAiCredentialReader,
+    required this.contextProvider,
+    String? model,
+  }) : visualFactExtractor =
+           visualFactExtractor ?? CachingProductVisualFactExtractor(),
+       textApi = textApi ?? OpenAiProductAutoFillApi(),
+       openAiCredentialReader =
+           openAiCredentialReader ?? WindowsDpapiOpenAiCredentialStore(),
+       model = model ?? ProductAutoFillConfig.model;
+
+  final ProductVisualFactExtractor visualFactExtractor;
+  final ProductAutoFillApi textApi;
+  final OpenAiCredentialReader openAiCredentialReader;
+  final ProductAutoFillPipelineContext Function() contextProvider;
+  final String model;
+  String? _sessionKey;
+
+  @override
+  Future<ProductAutoFillResult> analyze(
+    ProductListing product,
+    List<BunjangClothingCategory> allowedCategories,
+  ) async {
+    if (allowedCategories.isEmpty)
+      throw const ProductAutoFillException('사용 가능한 상품 카테고리가 없습니다.');
+    final facts = await visualFactExtractor.extract(product);
+    final genderResolution = StrictProductGenderClassifier.resolve(facts);
+    final key = await _readKey();
+    final context = contextProvider();
+    final textRequest = ProductAutoFillRequest(
+      productGroupId: product.id,
+      model: model,
+      allowedCategories: allowedCategories,
+      images: const <ProductAutoFillImage>[],
+      currentCategoryId:
+          product.manuallyEditedFields.contains(ProductListingField.category)
+          ? product.categoryId
+          : null,
+      userProductName:
+          product.manuallyEditedFields.contains(ProductListingField.productName)
+          ? product.productName
+          : '',
+      userSize: product.manuallyProvidedSize,
+      userCondition:
+          product.manuallyEditedFields.contains(ProductListingField.condition)
+          ? product.condition
+          : null,
+      userContext: product.userContext,
+      visualFacts: facts,
+      workMode: context.workMode,
+      sellerNotice: context.sellerNotice,
+      pricingDescription: context.pricingDescription,
+      strictGender: genderResolution.promptValue,
+      strictGenderRule: genderResolution.ruleName,
+      strictGenderConfidence: genderResolution.confidence,
+    );
+    late final ProductAutoFillResult structured;
+    try {
+      structured = await textApi.classify(textRequest, apiKey: key);
+    } on ProductAutoFillException catch (error) {
+      if (!_canUseGroundedFallback(error)) rethrow;
+      structured = _groundedFallback(product, facts, genderResolution);
+    }
+    final category = StrictProductCategoryResolver.resolve(
+      result: structured,
+      facts: facts,
+      gender: genderResolution,
+      allowedCategories: allowedCategories,
+    );
+    if (category == null) {
+      throw const ProductAutoFillException('엄격한 성별 카테고리를 할당하지 못했습니다.');
+    }
+    final mergedConfidences = <String, double>{
+      ...structured.fieldConfidences,
+      'gender': genderResolution.confidence,
+      'category': genderResolution.isTieBreaker
+          ? 0.49
+          : (structured.confidenceFor('category') <
+                    ProductAutoFillResult.autoApplyFieldConfidence
+                ? ProductAutoFillResult.autoApplyFieldConfidence
+                : structured.confidenceFor('category')),
+    };
+    final suggestions = <String>[
+      category.categoryId,
+      for (final id in structured.suggestedCategoryIds)
+        if (id != category.categoryId) id,
+    ].take(3).toList(growable: false);
+    return structured.copyWith(
+      categoryId: category.categoryId,
+      suggestedCategoryIds: suggestions,
+      gender: genderResolution.gender,
+      photoRoles: facts.photoRoles,
+      fieldConfidences: mergedConfidences,
+      confidence: genderResolution.isTieBreaker
+          ? structured.confidence.clamp(0, 0.49)
+          : structured.confidence,
+      strictCategoryAssignment: true,
+      genderTieBreaker: genderResolution.isTieBreaker,
+    );
+  }
+
+  Future<String> _readKey() async {
+    final cached = _sessionKey;
+    if (cached != null) return cached;
+    final key = await openAiCredentialReader.read();
+    if (key == null || key.trim().isEmpty)
+      throw const ProductAutoFillException('설정 탭에서 OpenAI API 키를 먼저 저장해 주세요.');
+    return _sessionKey = key;
+  }
+
+  static bool _canUseGroundedFallback(ProductAutoFillException error) {
+    final message = error.message;
+    return !RegExp(r'HTTP\s*(?:400|401|403|404)').hasMatch(message) &&
+        !message.contains('API 키') &&
+        !message.contains('모델 사용 불가');
+  }
+
+  static ProductAutoFillResult _groundedFallback(
+    ProductListing product,
+    ProductVisualFacts facts,
+    StrictGenderResolution gender,
+  ) {
+    final rawSize = _factText(facts.rawSize, 20);
+    final rawBrand = _factText(facts.rawBrand, 40);
+    final productType = _factText(facts.productType, 40);
+    final color = _factText(facts.primaryColor, 20);
+    final material = _factText(facts.material, 40);
+    final hasDefect = facts.defects.isNotEmpty;
+    double confidence(String field, double fallback) =>
+        (facts.confidences[field] ?? fallback).clamp(0, 1);
+    final overallConfidence = gender.isTieBreaker
+        ? 0.49
+        : <double>[
+            if (productType != null) confidence('productType', 0.8),
+            if (color != null) confidence('primaryColor', 0.75),
+            if (rawBrand != null) confidence('rawBrand', 0.75),
+            if (rawSize != null) confidence('rawSize', 0.75),
+          ].fold<double>(0.72, math.max);
+    return ProductAutoFillResult(
+      productGroupId: product.id,
+      categoryId: null,
+      suggestedCategoryIds: const <String>[],
+      size: rawSize,
+      brand: rawBrand,
+      rawBrand: rawBrand,
+      rawSize: rawSize,
+      productType: productType,
+      gender: gender.gender,
+      primaryColor: color,
+      material: material,
+      recommendedSize: null,
+      detectedCondition: hasDefect
+          ? ProductDetectedCondition.defect
+          : ProductDetectedCondition.review,
+      features: facts.features.take(3).toList(growable: false),
+      defects: facts.defects.take(3).toList(growable: false),
+      confidence: overallConfidence,
+      reviewReason: 'OpenAI 응답 복구: Gemini 팩트와 로컬 규칙으로 자동 완성',
+      fieldConfidences: {
+        'brand': rawBrand == null ? 0 : confidence('rawBrand', 0.75),
+        'productType': productType == null ? 0 : confidence('productType', 0.8),
+        'gender': gender.confidence,
+        'category': gender.isTieBreaker ? 0.49 : 0.8,
+        'rawSize': rawSize == null ? 0 : confidence('rawSize', 0.75),
+        'normalizedSize': rawSize == null ? 0 : confidence('rawSize', 0.75),
+        'recommendedSize': 0,
+        'color': color == null ? 0 : confidence('primaryColor', 0.75),
+        'condition': hasDefect ? confidence('defects', 0.8) : 0,
+      },
+      photoRoles: facts.photoRoles,
+    );
+  }
+
+  static String? _factText(String? value, int maximumLength) {
+    final normalized = value?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normalized == null || normalized.isEmpty) return null;
+    return normalized.length <= maximumLength
+        ? normalized
+        : normalized.substring(0, maximumLength).trimRight();
+  }
+}
+
+final class ProductAutoFillPipelineContext {
+  const ProductAutoFillPipelineContext({
+    required this.workMode,
+    required this.sellerNotice,
+    required this.pricingDescription,
+  });
+  final SellerWorkMode workMode;
+  final String sellerNotice;
+  final String pricingDescription;
+}
+
 enum _ProductEvidenceRole { overall, brand, size }
 
 final class _EvidencePhotoSelection {
@@ -697,37 +816,6 @@ final class _PreparedEvidencePhoto {
   final ProductAutoFillImage image;
 }
 
-final class _AsyncPermitPool {
-  _AsyncPermitPool(this.maximumActive);
-
-  final int maximumActive;
-  final List<Completer<void>> _waiters = <Completer<void>>[];
-  int _active = 0;
-
-  Future<T> run<T>(Future<T> Function() action) async {
-    await _acquire();
-    try {
-      return await action();
-    } finally {
-      if (_waiters.isNotEmpty) {
-        _waiters.removeAt(0).complete();
-      } else {
-        _active--;
-      }
-    }
-  }
-
-  Future<void> _acquire() async {
-    if (_active < maximumActive) {
-      _active++;
-      return;
-    }
-    final waiter = Completer<void>();
-    _waiters.add(waiter);
-    await waiter.future;
-  }
-}
-
 final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
   OpenAiProductAutoFillApi({
     Uri? endpoint,
@@ -742,44 +830,126 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
     ProductAutoFillRequest request, {
     required String apiKey,
   }) async {
+    final stopwatch = Stopwatch()..start();
     _validateEndpoint();
+    AiModelPolicy.validateProviderModel(request.model, AiProvider.openAi);
     final key = validateOpenAiApiKey(apiKey);
     final client = HttpClient()..userAgent = 'BandSeller/product-autofill-v1';
+    var apiRequests = 0;
+    var retries = 0;
+    var inputTokens = 0;
+    var outputTokens = 0;
     try {
-      final httpRequest = await client
-          .postUrl(endpoint)
-          .timeout(const Duration(seconds: 15));
-      httpRequest.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
-      httpRequest.headers.contentType = ContentType.json;
-      httpRequest.write(jsonEncode(_body(request)));
-      final response = await httpRequest.close().timeout(
-        const Duration(seconds: 45),
-      );
-      final responseBody = await utf8.decoder
-          .bind(response)
-          .join()
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode != HttpStatus.ok) {
-        throw ProductAutoFillException(
-          '상품 자동 입력 실패 (HTTP ${response.statusCode})',
+      while (true) {
+        apiRequests++;
+        final maximumOutputTokens = retries == 0
+            ? ProductAutoFillConfig.maximumOutputTokens
+            : ProductAutoFillConfig.recoveryMaximumOutputTokens;
+        final httpRequest = await client
+            .postUrl(endpoint)
+            .timeout(const Duration(seconds: 15));
+        httpRequest.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
+        httpRequest.headers.contentType = ContentType.json;
+        httpRequest.write(
+          jsonEncode(_body(request, maximumOutputTokens: maximumOutputTokens)),
         );
+        final response = await httpRequest.close().timeout(
+          const Duration(seconds: 45),
+        );
+        final responseBody = await utf8.decoder
+            .bind(response)
+            .join()
+            .timeout(const Duration(seconds: 10));
+        if (response.statusCode != HttpStatus.ok) {
+          _recordTextMetric(
+            request,
+            stopwatch,
+            failure: true,
+            http429: response.statusCode == 429,
+            apiRequests: apiRequests,
+            retries: retries,
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+          );
+          throw ProductAutoFillException(
+            '상품 자동 입력 실패 (HTTP ${response.statusCode}'
+            '${_safeProviderErrorDetail(responseBody)})',
+          );
+        }
+        final decoded = jsonDecode(responseBody);
+        if (decoded is! Map) {
+          throw const ProductAutoFillException('상품 자동 입력 응답 형식이 올바르지 않습니다.');
+        }
+        final usage = decoded['usage'];
+        if (usage is Map) {
+          inputTokens += (usage['input_tokens'] as num?)?.toInt() ?? 0;
+          outputTokens += (usage['output_tokens'] as num?)?.toInt() ?? 0;
+        }
+        if (_isOutputLimitIncomplete(decoded) && retries == 0) {
+          retries++;
+          continue;
+        }
+        final interruption = _responseInterruptionMessage(decoded);
+        if (interruption != null) {
+          _recordTextMetric(
+            request,
+            stopwatch,
+            failure: true,
+            apiRequests: apiRequests,
+            retries: retries,
+            inputTokens: inputTokens,
+            outputTokens: outputTokens,
+          );
+          throw ProductAutoFillException(interruption);
+        }
+        final parsed = _parseOutput(
+          _outputText(decoded),
+          request.productGroupId,
+          request.images.length,
+        );
+        final validated = _validatedCategoryResult(
+          parsed,
+          request.allowedCategories,
+        );
+        _recordTextMetric(
+          request,
+          stopwatch,
+          success: true,
+          apiRequests: apiRequests,
+          retries: retries,
+          inputTokens: inputTokens,
+          outputTokens: outputTokens,
+        );
+        return validated;
       }
-      final decoded = jsonDecode(responseBody);
-      if (decoded is! Map) {
-        throw const ProductAutoFillException('상품 자동 입력 응답 형식이 올바르지 않습니다.');
-      }
-      return _parseOutput(
-        _outputText(decoded),
-        request.productGroupId,
-        request.images.length,
-      );
     } on ProductAutoFillException {
       rethrow;
     } on TimeoutException {
+      _recordTextMetric(
+        request,
+        stopwatch,
+        failure: true,
+        apiRequests: math.max(1, apiRequests),
+        retries: retries,
+      );
       throw const ProductAutoFillException('상품 자동 입력 시간이 초과되었습니다.');
     } on SocketException {
+      _recordTextMetric(
+        request,
+        stopwatch,
+        failure: true,
+        apiRequests: math.max(1, apiRequests),
+        retries: retries,
+      );
       throw const ProductAutoFillException('인터넷 연결을 확인해 주세요.');
     } on FormatException {
+      _recordTextMetric(
+        request,
+        stopwatch,
+        failure: true,
+        apiRequests: math.max(1, apiRequests),
+        retries: retries,
+      );
       throw const ProductAutoFillException('상품 자동 입력 응답을 검증하지 못했습니다.');
     } on Object catch (error) {
       throw ProductAutoFillException(
@@ -790,7 +960,41 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
     }
   }
 
-  Map<String, Object?> _body(ProductAutoFillRequest request) {
+  void _recordTextMetric(
+    ProductAutoFillRequest request,
+    Stopwatch stopwatch, {
+    bool success = false,
+    bool failure = false,
+    bool http429 = false,
+    int inputTokens = 0,
+    int outputTokens = 0,
+    int apiRequests = 1,
+    int retries = 0,
+  }) {
+    stopwatch.stop();
+    AiPipelineMetricsRegistry.instance.record(
+      AiPipelineMetricEvent(
+        provider: 'openai',
+        model: request.model,
+        stage: AiPipelineStage.productCopy,
+        apiRequests: apiRequests,
+        inputImages: request.images.length,
+        inputTokens: inputTokens,
+        outputTokens: outputTokens,
+        retries: retries,
+        http429: http429 ? 1 : 0,
+        successes: success ? 1 : 0,
+        failures: failure ? 1 : 0,
+        elapsed: stopwatch.elapsed,
+      ),
+    );
+  }
+
+  Map<String, Object?> _body(
+    ProductAutoFillRequest request, {
+    required int maximumOutputTokens,
+  }) {
+    final visualFacts = request.visualFacts;
     final allowed = request.allowedCategories
         .map((category) => '${category.categoryId}|${category.displayPath}')
         .join('\n');
@@ -804,12 +1008,16 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
       if (request.userCondition != null) 'condition=${request.userCondition}',
       if (request.userContext.trim().isNotEmpty)
         'userContext=${request.userContext.trim()}',
+      if (request.strictGender != null)
+        'strictGender=${request.strictGender}, strictGenderRule=${request.strictGenderRule}, strictGenderConfidence=${request.strictGenderConfidence}',
     ].join(', ');
     return <String, Object?>{
       'model': request.model,
       'store': false,
-      'reasoning': {'effort': 'none'},
-      'max_output_tokens': ProductAutoFillConfig.maximumOutputTokens,
+      // gpt-5-mini supports `minimal` as its low-cost reasoning setting.
+      // `none` is not accepted by every GPT-5 family model and causes HTTP 400.
+      'reasoning': {'effort': 'minimal'},
+      'max_output_tokens': maximumOutputTokens,
       'input': [
         {
           'role': 'developer',
@@ -817,12 +1025,13 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
             {
               'type': 'input_text',
               'text':
-                  '한국 빈티지·중고 의류 한 상품의 판매 정보만 식별한다. '
-                  '사진과 명시적인 사용자 정보에서 확인되는 사실만 반환하고, '
+                  '${visualFacts == null ? '한국 빈티지·중고 의류 한 상품의 판매 정보만 식별한다. 사진과 명시적인 사용자 정보에서 확인되는 사실만 반환하고, ' : 'Gemini가 사진에서 추출해 검증한 JSON 팩트와 명시적인 사용자 정보만 사용해 한국 중고 의류 판매 정보를 구조화한다. OpenAI에는 사진이 전달되지 않는다. 팩트에 없는 사실·정품 여부·출시 연도·실측 치수는 추측하지 않는다. '}'
+                  '${visualFacts == null ? '' : '현재 모드=${request.workMode.storageValue}. 가격 규칙=${request.pricingDescription}. 판매 공지=${request.sellerNotice.isEmpty ? '없음' : request.sellerNotice}. 가격은 앱이 결정론적으로 적용하므로 숫자를 만들지 않는다. productNameDraft/descriptionDraft/tagsDraft는 팩트만 사용한 판매 초안이며 판매 공지는 descriptionDraft 마지막에 그대로 포함한다. '}'
                   '읽을 수 없는 라벨이나 정품 여부·출시 연도·모델명·실측 치수·'
                   '인치 값을 추측하지 않는다. 가격을 계산하거나 검색하지 않는다. '
-                  'categoryId는 null 또는 허용 목록의 ID 하나여야 하며, '
+                  '의류 categoryId는 반드시 허용 목록의 여성의류 또는 남성의류 ID 하나여야 하며 null/빈값은 금지한다. gender는 female 또는 male만 허용하고 unisex/review는 금지한다. '
                   'suggestedCategoryIds는 가능성이 높은 순서로 최대 3개만 반환한다. '
+                  'strictGender와 strictGenderRule은 앱이 사이즈 절대 규칙(44/55/66/77=여성, 100/105/110/115=남성), 여성형 크롭·허리 다트·여성 단추 방향, 불명확 시 남성 강제 할당 순서로 확정한 값이므로 그대로 따른다. male_tie_breaker이면 confidence와 gender/category 신뢰도는 0.49 이하로 둔다. '
                   'rawBrand와 rawSize에는 사진 라벨에서 실제로 읽힌 원문만 넣고, '
                   'brand와 size에는 정규화한 값을 넣는다. 읽지 못하면 null이다. '
                   'rawBrand를 읽었지만 변환표에 없는 브랜드라면 brand에 원문을 '
@@ -835,10 +1044,10 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
                   'brand는 아래 변환표를 우선 적용하고, 통용 한글명을 확신할 수 '
                   '없는 브랜드는 라벨 영문을 유지한다. 브랜드를 확인하지 못하면 '
                   'null, 브랜드가 없는 제품으로 명확할 때만 노브랜드로 반환한다. '
-                  'gender는 디자인만으로 단정하지 말고 카테고리·라인·라벨·사용자 '
-                  '정보·사이즈 체계를 종합한다. 뚜렷한 하자가 없으면 defects는 '
+                  '성별과 카테고리는 strictGender 결정을 바꾸지 않는다. 뚜렷한 하자가 없으면 defects는 '
                   '빈 배열로 둔다. features와 defects는 짧고 사실적으로 작성한다. '
                   'fieldConfidences는 각 필드별 근거 확신도를 0~1로 따로 기록한다. '
+                  '카테고리를 확정하지 못해도 확인된 팩트로 productNameDraft, descriptionDraft, tagsDraft를 작성한다. '
                   'photoRoles는 입력 사진 순서대로 fullGarment, brandLabel, '
                   'sizeLabel, careLabel, defect, unknown 중 하나를 반환하며 마지막 '
                   '사진을 항상 라벨로 가정하지 않는다. '
@@ -858,7 +1067,8 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
                   '전체 형태, 브랜드·로고, 사이즈·소재 라벨, 상태 정보를 종합한다. '
                   '사용자가 명시적으로 수정하거나 입력한 값: '
                   '${explicitUserValues.isEmpty ? '없음' : explicitUserValues}. '
-                  '명시적인 사용자 값은 사진과 함께 근거로 사용하고 스키마 결과만 '
+                  '${visualFacts == null ? '' : 'Gemini 시각 팩트 JSON: ${visualFacts.toPromptJson()}. '}'
+                  '명시적인 사용자 값과 Gemini 팩트만 근거로 사용하고 스키마 결과만 '
                   '반환한다.',
             },
             for (final image in request.images) ...[
@@ -883,9 +1093,7 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
             'additionalProperties': false,
             'properties': {
               'productGroupId': {'type': 'string'},
-              'categoryId': {
-                'type': ['string', 'null'],
-              },
+              'categoryId': {'type': 'string'},
               'suggestedCategoryIds': {
                 'type': 'array',
                 'items': {'type': 'string'},
@@ -908,7 +1116,7 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
               },
               'gender': {
                 'type': 'string',
-                'enum': ['female', 'male', 'unisex', 'review'],
+                'enum': ['female', 'male'],
               },
               'primaryColor': {
                 'type': ['string', 'null'],
@@ -964,6 +1172,7 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
                     'maximum': 1,
                   },
                   'color': {'type': 'number', 'minimum': 0, 'maximum': 1},
+                  'condition': {'type': 'number', 'minimum': 0, 'maximum': 1},
                 },
                 'required': [
                   'brand',
@@ -974,6 +1183,7 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
                   'normalizedSize',
                   'recommendedSize',
                   'color',
+                  'condition',
                 ],
               },
               'photoRoles': {
@@ -991,6 +1201,15 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
                 },
                 'minItems': request.images.length,
                 'maxItems': request.images.length,
+              },
+              'productNameDraft': {
+                'type': ['string', 'null'],
+              },
+              'descriptionDraft': {
+                'type': ['string', 'null'],
+              },
+              'tagsDraft': {
+                'type': ['string', 'null'],
               },
             },
             'required': [
@@ -1013,6 +1232,9 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
               'reviewReason',
               'fieldConfidences',
               'photoRoles',
+              'productNameDraft',
+              'descriptionDraft',
+              'tagsDraft',
             ],
           },
         },
@@ -1027,17 +1249,17 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
   ) {
     final decoded = jsonDecode(source);
     if (decoded is! Map) throw const FormatException('not an object');
-    final productGroupId = decoded['productGroupId']?.toString() ?? '';
     final confidence = decoded['confidence'];
-    if (productGroupId != expectedProductGroupId ||
-        confidence is! num ||
+    if (confidence is! num ||
         !confidence.toDouble().isFinite ||
         confidence < 0 ||
         confidence > 1) {
       throw const FormatException('invalid product auto fill response');
     }
     return ProductAutoFillResult(
-      productGroupId: productGroupId,
+      // The response belongs to this request. Do not discard otherwise valid
+      // structured data because the model copied a display ID imperfectly.
+      productGroupId: expectedProductGroupId,
       categoryId: _nullableText(decoded['categoryId']),
       suggestedCategoryIds: _stringList(
         decoded['suggestedCategoryIds'],
@@ -1062,6 +1284,39 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
       reviewReason: _nullableText(decoded['reviewReason'], maximumLength: 120),
       fieldConfidences: _confidenceMap(decoded['fieldConfidences']),
       photoRoles: _photoRoles(decoded['photoRoles'], expectedPhotoCount),
+      productNameDraft: _nullableText(
+        decoded['productNameDraft'],
+        maximumLength: 120,
+      ),
+      descriptionDraft: _nullableText(
+        decoded['descriptionDraft'],
+        maximumLength: 1200,
+      ),
+      tagsDraft: _nullableText(decoded['tagsDraft'], maximumLength: 240),
+    );
+  }
+
+  static ProductAutoFillResult _validatedCategoryResult(
+    ProductAutoFillResult result,
+    List<BunjangClothingCategory> allowedCategories,
+  ) {
+    final allowedIds = allowedCategories
+        .map((category) => category.categoryId)
+        .toSet();
+    final categoryId = allowedIds.contains(result.categoryId)
+        ? result.categoryId
+        : null;
+    final suggestions = <String>[
+      for (final id in result.suggestedCategoryIds)
+        if (allowedIds.contains(id)) id,
+    ];
+    final confidences = <String, double>{...result.fieldConfidences};
+    if (categoryId == null) confidences['category'] = 0;
+    return result.copyWith(
+      categoryId: categoryId,
+      clearCategoryId: categoryId == null,
+      suggestedCategoryIds: suggestions,
+      fieldConfidences: confidences,
     );
   }
 
@@ -1069,24 +1324,19 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
     if (value == null) return null;
     final text = value.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
     if (text.isEmpty) return null;
-    if (text.length > maximumLength) {
-      throw const FormatException('text too long');
-    }
-    return text;
+    return text.length <= maximumLength
+        ? text
+        : text.substring(0, maximumLength).trimRight();
   }
 
   static List<String> _stringList(Object? value, {required int maximumLength}) {
-    if (value is! List || value.length > maximumLength) {
-      throw const FormatException('invalid list');
-    }
+    if (value is! List) return const <String>[];
     return List<String>.unmodifiable(
-      value.map((entry) {
+      value.take(maximumLength).map((entry) {
         final text = entry.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-        if (text.isEmpty || text.length > 40) {
-          throw const FormatException('invalid list entry');
-        }
-        return text;
-      }),
+        if (text.isEmpty) return null;
+        return text.length <= 80 ? text : text.substring(0, 80);
+      }).whereType<String>(),
     );
   }
 
@@ -1122,24 +1372,15 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
       'normalizedSize',
       'recommendedSize',
       'color',
+      'condition',
     };
-    if (value is! Map ||
-        !value.keys
-            .map((key) => key.toString())
-            .toSet()
-            .containsAll(requiredKeys)) {
-      throw const FormatException('invalid field confidences');
-    }
+    final source = value is Map ? value : const <String, Object?>{};
     final result = <String, double>{};
     for (final key in requiredKeys) {
-      final raw = value[key];
-      if (raw is! num ||
-          !raw.toDouble().isFinite ||
-          raw.toDouble() < 0 ||
-          raw.toDouble() > 1) {
-        throw const FormatException('invalid field confidence');
-      }
-      result[key] = raw.toDouble();
+      final raw = source[key];
+      result[key] = raw is num && raw.toDouble().isFinite
+          ? raw.toDouble().clamp(0, 1)
+          : 0;
     }
     return Map<String, double>.unmodifiable(result);
   }
@@ -1153,12 +1394,14 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
       'defect',
       'unknown',
     };
-    if (value is! List || value.length != expectedPhotoCount) {
-      throw const FormatException('invalid photo roles');
-    }
-    final roles = value.map((entry) => entry.toString()).toList();
-    if (roles.any((role) => !allowed.contains(role))) {
-      throw const FormatException('invalid photo role');
+    if (expectedPhotoCount == 0) return const <String>[];
+    final source = value is List ? value : const <Object?>[];
+    final roles = <String>[
+      for (final entry in source.take(expectedPhotoCount))
+        allowed.contains(entry.toString()) ? entry.toString() : 'unknown',
+    ];
+    while (roles.length < expectedPhotoCount) {
+      roles.add('unknown');
     }
     return List<String>.unmodifiable(roles);
   }
@@ -1171,6 +1414,9 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
       final content = item['content'];
       if (content is! List) continue;
       for (final part in content) {
+        if (part is Map && part['type'] == 'refusal') {
+          throw const ProductAutoFillException('상품 자동 입력 응답이 안전 필터에서 중단되었습니다.');
+        }
         if (part is Map &&
             part['type'] == 'output_text' &&
             part['text'] is String) {
@@ -1179,6 +1425,48 @@ final class OpenAiProductAutoFillApi implements ProductAutoFillApi {
       }
     }
     throw const FormatException('output_text missing');
+  }
+
+  static bool _isOutputLimitIncomplete(Map<dynamic, dynamic> response) {
+    if (response['status'] != 'incomplete') return false;
+    final details = response['incomplete_details'];
+    return details is Map && details['reason'] == 'max_output_tokens';
+  }
+
+  static String? _responseInterruptionMessage(Map<dynamic, dynamic> response) {
+    if (response['status'] != 'incomplete') return null;
+    final details = response['incomplete_details'];
+    final reason = details is Map ? details['reason']?.toString() : null;
+    if (reason == 'max_output_tokens') {
+      return '상품 자동 입력 응답이 출력 한도를 초과했습니다.';
+    }
+    if (reason == 'content_filter') {
+      return '상품 자동 입력 응답이 안전 필터에서 중단되었습니다.';
+    }
+    return '상품 자동 입력 응답이 완료되지 않았습니다.';
+  }
+
+  static String _safeProviderErrorDetail(String responseBody) {
+    try {
+      final decoded = jsonDecode(responseBody);
+      if (decoded is! Map || decoded['error'] is! Map) return '';
+      final error = decoded['error'] as Map;
+      final param = error['param']?.toString().trim() ?? '';
+      final code = error['code']?.toString().trim() ?? '';
+      if (param == 'reasoning.effort' || param == 'reasoning') {
+        return ': 추론 옵션 호환 오류';
+      }
+      if (param.startsWith('text.format') || param.contains('schema')) {
+        return ': JSON 응답 스키마 오류';
+      }
+      if (param == 'model' || code == 'model_not_found') {
+        return ': 모델 사용 불가';
+      }
+      if (code == 'insufficient_quota') return ': API 한도 부족';
+      return '';
+    } on FormatException {
+      return '';
+    }
   }
 
   void _validateEndpoint() {

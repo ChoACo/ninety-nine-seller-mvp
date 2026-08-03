@@ -8,29 +8,34 @@ void main() {
   test('Bunjang prices use existing category metadata instead of IDs', () {
     const cases =
         <({String category, String item, String? productType, int price})>[
-          (category: '아우터', item: '패딩', productType: null, price: 12000),
-          (category: '아우터', item: '자켓', productType: '가죽 자켓', price: 14000),
-          (category: '아우터', item: '자켓', productType: '청자켓', price: 12000),
-          (category: '아우터', item: '자켓', productType: null, price: 10000),
-          (category: '아우터', item: '점퍼', productType: '윈드쉘', price: 10000),
-          (category: '아우터', item: '점퍼', productType: '플리스', price: 8000),
-          (category: '아우터', item: '점퍼', productType: '하드쉘', price: 9000),
-          (category: '아우터', item: '점퍼', productType: '소프트쉘', price: 9000),
-          (category: '아우터', item: '점퍼', productType: '아노락', price: 8000),
-          (category: '아우터', item: '가디건', productType: null, price: 7000),
-          (category: '아우터', item: '자켓', productType: '블레이저', price: 7000),
-          (category: '상의', item: '후드티/후드집업', productType: '후드 집업', price: 9000),
-          (category: '상의', item: '후드티/후드집업', productType: '후드티', price: 7000),
-          (category: '상의', item: '맨투맨', productType: null, price: 7000),
-          (category: '상의', item: '니트/스웨터', productType: '스웨터', price: 8000),
-          (category: '상의', item: '니트', productType: '니트', price: 7000),
-          (category: '상의', item: '맨투맨', productType: '져지', price: 9000),
-          (category: '상의', item: '긴팔 티셔츠', productType: null, price: 8000),
-          (category: '상의', item: '반팔 티셔츠', productType: null, price: 7000),
-          (category: '상의', item: '셔츠', productType: null, price: 7000),
-          (category: '상의', item: '민소매 티셔츠', productType: null, price: 7000),
-          (category: '바지', item: '데님/청바지', productType: null, price: 8000),
-          (category: '바지', item: '기타 바지', productType: null, price: 7000),
+          (category: '아우터', item: '패딩', productType: null, price: 14000),
+          (category: '아우터', item: '자켓', productType: '가죽 자켓', price: 16000),
+          (category: '아우터', item: '자켓', productType: '청자켓', price: 14000),
+          (category: '아우터', item: '자켓', productType: null, price: 12000),
+          (category: '아우터', item: '점퍼', productType: '윈드쉘', price: 12000),
+          (category: '아우터', item: '점퍼', productType: '플리스', price: 10000),
+          (category: '아우터', item: '점퍼', productType: '하드쉘', price: 11000),
+          (category: '아우터', item: '점퍼', productType: '소프트쉘', price: 11000),
+          (category: '아우터', item: '점퍼', productType: '아노락', price: 10000),
+          (category: '아우터', item: '가디건', productType: null, price: 9000),
+          (category: '아우터', item: '자켓', productType: '블레이저', price: 9000),
+          (
+            category: '상의',
+            item: '후드티/후드집업',
+            productType: '후드 집업',
+            price: 11000,
+          ),
+          (category: '상의', item: '후드티/후드집업', productType: '후드티', price: 9000),
+          (category: '상의', item: '맨투맨', productType: null, price: 9000),
+          (category: '상의', item: '니트/스웨터', productType: '스웨터', price: 10000),
+          (category: '상의', item: '니트', productType: '니트', price: 9000),
+          (category: '상의', item: '맨투맨', productType: '져지', price: 11000),
+          (category: '상의', item: '긴팔 티셔츠', productType: null, price: 10000),
+          (category: '상의', item: '반팔 티셔츠', productType: null, price: 9000),
+          (category: '상의', item: '셔츠', productType: null, price: 9000),
+          (category: '상의', item: '민소매 티셔츠', productType: null, price: 9000),
+          (category: '바지', item: '데님/청바지', productType: null, price: 10000),
+          (category: '바지', item: '기타 바지', productType: null, price: 9000),
         ];
 
     for (var index = 0; index < cases.length; index++) {
@@ -47,7 +52,7 @@ void main() {
             '${testCase.category} > ${testCase.item} > ${testCase.productType}',
       );
     }
-    expect(policy.defaultPriceKrw, 7000);
+    expect(policy.defaultPriceKrw, 9000);
   });
 
   test('product subtype never crosses an existing major category boundary', () {
@@ -56,14 +61,14 @@ void main() {
         _category(id: 'top', category: '상의', item: '셔츠'),
         productType: '가죽자켓',
       ),
-      7000,
+      9000,
     );
     expect(
       policy.priceFor(
         _category(id: 'outer', category: '아우터', item: '자켓'),
         productType: '후드집업',
       ),
-      10000,
+      12000,
     );
   });
 

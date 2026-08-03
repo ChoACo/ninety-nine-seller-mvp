@@ -6,6 +6,7 @@ import 'config/app_config.dart';
 import 'config/app_theme.dart';
 import 'models/seller_work_mode.dart';
 import 'screens/app_shell.dart';
+import 'services/image_processing/image_worker_pool.dart';
 import 'services/theme_preference_store.dart';
 import 'services/work_mode_preference_store.dart';
 
@@ -32,22 +33,26 @@ class NinetyNineSellerApp extends StatefulWidget {
     this.initialWorkMode = SellerWorkMode.band,
     this.themePreferenceStore,
     this.workModePreferenceStore,
+    this.imageWorkerPool,
   });
 
   final bool initialDarkModeEnabled;
   final SellerWorkMode initialWorkMode;
   final ThemePreferenceStore? themePreferenceStore;
   final WorkModePreferenceStore? workModePreferenceStore;
+  final ImageWorkerPool? imageWorkerPool;
 
   @override
   State<NinetyNineSellerApp> createState() => _NinetyNineSellerAppState();
 }
 
-class _NinetyNineSellerAppState extends State<NinetyNineSellerApp> {
+class _NinetyNineSellerAppState extends State<NinetyNineSellerApp>
+    with WidgetsBindingObserver {
   late final ThemePreferenceStore _themePreferenceStore;
   late final WorkModePreferenceStore _workModePreferenceStore;
   late bool _darkModeEnabled;
   late SellerWorkMode _workMode;
+  late final ImageWorkerPool _imageWorkerPool;
 
   @override
   void initState() {
@@ -59,6 +64,22 @@ class _NinetyNineSellerAppState extends State<NinetyNineSellerApp> {
         SharedPreferencesWorkModePreferenceStore();
     _darkModeEnabled = widget.initialDarkModeEnabled;
     _workMode = widget.initialWorkMode;
+    _imageWorkerPool = widget.imageWorkerPool ?? ImageWorkerPool();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      unawaited(_imageWorkerPool.close());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_imageWorkerPool.close());
+    super.dispose();
   }
 
   void _setDarkMode(bool enabled) {
@@ -86,6 +107,7 @@ class _NinetyNineSellerAppState extends State<NinetyNineSellerApp> {
         onDarkModeChanged: _setDarkMode,
         workMode: _workMode,
         onWorkModeChanged: _setWorkMode,
+        imageWorkerPool: _imageWorkerPool,
       ),
     );
   }

@@ -4,6 +4,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
 
 void main() {
+  test('redaction removes OpenAI and Google credential shapes', () {
+    const openAi = 'sk-local-test-private-abcdefghijklmnopqrstuvwxyz';
+    const google = 'AIzaPrivateGoogleCredential1234567890';
+    final safe = redactSensitiveText(
+      r'keys='
+      '$openAi and $google '
+      r'C:\private\photo.jpg '
+      'data:image/jpeg;base64,QUJDREVGRw==',
+    );
+    expect(safe, isNot(contains(openAi)));
+    expect(safe, isNot(contains(google)));
+    expect(safe, isNot(contains(r'C:\private\photo.jpg')));
+    expect(safe, isNot(contains('QUJDREVGRw==')));
+  });
+
+  test('accepts current Google AI key variants as opaque credentials', () {
+    const authKey = 'AQ.test-current-google-auth-key_1234567890';
+    expect(validateGoogleAiApiKey(authKey), authKey);
+    expect(validateGoogleAiApiKey('GEMINI_API_KEY="$authKey"'), authKey);
+    expect(
+      () => validateGoogleAiApiKey('YOUR_API_KEY'),
+      throwsA(isA<OpenAiCredentialException>()),
+    );
+  });
+
   test('accepts current OpenAI API key shapes without exposing the value', () {
     expect(
       validateOpenAiApiKey(

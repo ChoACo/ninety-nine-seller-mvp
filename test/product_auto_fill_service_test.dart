@@ -9,12 +9,37 @@ import 'package:ninety_nine_seller_mvp/config/product_auto_fill_config.dart';
 import 'package:ninety_nine_seller_mvp/models/photo_asset.dart';
 import 'package:ninety_nine_seller_mvp/models/product_auto_fill.dart';
 import 'package:ninety_nine_seller_mvp/models/product_listing.dart';
+import 'package:ninety_nine_seller_mvp/models/product_visual_facts.dart';
+import 'package:ninety_nine_seller_mvp/models/seller_work_mode.dart';
 import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
+import 'package:ninety_nine_seller_mvp/services/image_processing/image_worker_pool.dart';
 import 'package:ninety_nine_seller_mvp/services/product_auto_fill_advanced_service.dart';
 import 'package:ninety_nine_seller_mvp/services/product_auto_fill_service.dart';
-import 'package:ninety_nine_seller_mvp/services/thumbnail_service.dart';
+import 'package:ninety_nine_seller_mvp/services/product_visual_fact_service.dart';
 
 void main() {
+  test('a high-confidence normalized size is usable without raw size text', () {
+    const result = ProductAutoFillResult(
+      productGroupId: 'group-1',
+      categoryId: null,
+      suggestedCategoryIds: [],
+      size: 'M',
+      brand: null,
+      primaryColor: null,
+      material: null,
+      recommendedSize: null,
+      detectedCondition: ProductDetectedCondition.review,
+      features: [],
+      defects: [],
+      confidence: 0.9,
+      reviewReason: null,
+      fieldConfidences: {'normalizedSize': 0.9},
+    );
+
+    expect(result.hasReliableNormalizedSize, isTrue);
+    expect(result.reliableNormalizedSize, 'M');
+  });
+
   test(
     'Responses request is structured, bounded and has no search tool',
     () async {
@@ -116,8 +141,12 @@ void main() {
       final body = received['body']! as Map<String, dynamic>;
       expect(body['model'], ProductAutoFillConfig.defaultModel);
       expect(body['store'], isFalse);
+      expect(
+        body['max_output_tokens'],
+        ProductAutoFillConfig.maximumOutputTokens,
+      );
       expect(body.containsKey('tools'), isFalse);
-      expect(body['reasoning'], {'effort': 'none'});
+      expect(body['reasoning'], {'effort': 'minimal'});
       final input = body['input']! as List<dynamic>;
       final developer = input.first as Map<String, dynamic>;
       final developerText =
@@ -145,6 +174,136 @@ void main() {
       final photoRoles = properties['photoRoles'] as Map<String, dynamic>;
       expect(photoRoles['minItems'], 2);
       expect(photoRoles['maxItems'], 2);
+    },
+  );
+
+  test('HTTP 400 exposes only a safe provider error category', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final handled = server.first.then((request) async {
+      await utf8.decoder.bind(request).join();
+      request.response
+        ..statusCode = HttpStatus.badRequest
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'error': {
+              'message': 'sensitive provider diagnostic',
+              'type': 'invalid_request_error',
+              'param': 'reasoning.effort',
+              'code': 'unsupported_value',
+            },
+          }),
+        );
+      await request.response.close();
+    });
+    final api = OpenAiProductAutoFillApi(
+      endpoint: Uri.parse('http://127.0.0.1:${server.port}/v1/responses'),
+      allowInsecureLoopbackForTests: true,
+    );
+
+    await expectLater(
+      api.classify(
+        const ProductAutoFillRequest(
+          productGroupId: 'group-1',
+          model: ProductAutoFillConfig.defaultModel,
+          allowedCategories: [_category],
+          images: <ProductAutoFillImage>[],
+        ),
+        apiKey: 'sk-local-test-autofill-abcdefghijklmnopqrstuvwxyz123456',
+      ),
+      throwsA(
+        isA<ProductAutoFillException>()
+            .having(
+              (error) => error.message,
+              'message',
+              '상품 자동 입력 실패 (HTTP 400: 추론 옵션 호환 오류)',
+            )
+            .having(
+              (error) => error.message,
+              'redacted provider message',
+              isNot(contains('sensitive provider diagnostic')),
+            ),
+      ),
+    );
+    await handled;
+  });
+
+  test(
+    'an output-limit response is retried once with recovery capacity',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final receivedLimits = <int>[];
+      final handled = () async {
+        var attempt = 0;
+        await for (final request in server.take(2)) {
+          attempt++;
+          final body = jsonDecode(await utf8.decoder.bind(request).join());
+          receivedLimits.add(body['max_output_tokens'] as int);
+          request.response.headers.contentType = ContentType.json;
+          if (attempt == 1) {
+            request.response.write(
+              jsonEncode({
+                'status': 'incomplete',
+                'incomplete_details': {'reason': 'max_output_tokens'},
+                'output': const <Object?>[],
+                'usage': {'input_tokens': 100, 'output_tokens': 1000},
+              }),
+            );
+          } else {
+            request.response.write(
+              jsonEncode({
+                'status': 'completed',
+                'output': [
+                  {
+                    'type': 'message',
+                    'content': [
+                      {
+                        'type': 'output_text',
+                        'text': jsonEncode({
+                          'productGroupId': 'model-copied-wrong-id',
+                          'categoryId': _category.categoryId,
+                          'suggestedCategoryIds': [_category.categoryId],
+                          'gender': 'female',
+                          'condition': 'good',
+                          'confidence': 0.9,
+                          'descriptionDraft': List.filled(1300, 'x').join(),
+                        }),
+                      },
+                    ],
+                  },
+                ],
+                'usage': {'input_tokens': 100, 'output_tokens': 500},
+              }),
+            );
+          }
+          await request.response.close();
+        }
+      }();
+      final api = OpenAiProductAutoFillApi(
+        endpoint: Uri.parse('http://127.0.0.1:${server.port}/v1/responses'),
+        allowInsecureLoopbackForTests: true,
+      );
+
+      final result = await api.classify(
+        const ProductAutoFillRequest(
+          productGroupId: 'group-1',
+          model: ProductAutoFillConfig.defaultModel,
+          allowedCategories: [_category],
+          images: <ProductAutoFillImage>[],
+        ),
+        apiKey: 'sk-local-test-autofill-abcdefghijklmnopqrstuvwxyz123456',
+      );
+      await handled;
+
+      expect(receivedLimits, [
+        ProductAutoFillConfig.maximumOutputTokens,
+        ProductAutoFillConfig.recoveryMaximumOutputTokens,
+      ]);
+      expect(result.productGroupId, 'group-1');
+      expect(result.descriptionDraft, hasLength(1200));
+      expect(result.categoryId, _category.categoryId);
     },
   );
 
@@ -179,29 +338,43 @@ void main() {
   );
 
   test(
-    'local image decoding is limited to two across provider instances',
+    'local image providers route preparation through the shared worker pool',
     () async {
-      final thumbnails = _TrackingThumbnailProvider(
-        Uint8List.fromList(img.encodePng(img.Image(width: 4, height: 4))),
+      final directory = await Directory.systemTemp.createTemp(
+        'product-image-worker-',
       );
-      final first = LocalProductAutoFillImageProvider(
-        thumbnailProvider: thumbnails,
-        roleThumbnailProvider: thumbnails,
-        recoveryThumbnailProvider: thumbnails,
+      addTearDown(() => directory.delete(recursive: true));
+      final source = img.encodePng(img.Image(width: 4, height: 4));
+      final photos = <PhotoAsset>[];
+      for (var index = 0; index < 8; index++) {
+        final file = File(
+          '${directory.path}${Platform.pathSeparator}$index.png',
+        );
+        await file.writeAsBytes(source);
+        photos.add(
+          PhotoAsset(
+            path: file.path,
+            fileName: '$index.png',
+            modifiedAt: await file.lastModified(),
+          ),
+        );
+      }
+      final pool = ImageWorkerPool(
+        workerCount: 2,
+        maximumConcurrentDecodes: 2,
+        maximumQueuedTasks: 2,
       );
-      final second = LocalProductAutoFillImageProvider(
-        thumbnailProvider: thumbnails,
-        roleThumbnailProvider: thumbnails,
-        recoveryThumbnailProvider: thumbnails,
-      );
-      final photos = _listing(photoCount: 8).photos;
+      addTearDown(pool.close);
+      final first = LocalProductAutoFillImageProvider(workerPool: pool);
+      final second = LocalProductAutoFillImageProvider(workerPool: pool);
 
-      await Future.wait([
+      final prepared = await Future.wait([
         for (var index = 0; index < photos.length; index++)
           (index.isEven ? first : second).compressedImage(photos[index]),
       ]);
 
-      expect(thumbnails.maximumActive, lessThanOrEqualTo(2));
+      expect(prepared, hasLength(8));
+      expect(prepared.every((bytes) => img.decodeJpg(bytes) != null), isTrue);
       first.clearTemporaryCache();
       second.clearTemporaryCache();
     },
@@ -527,6 +700,91 @@ void main() {
 
     expect(advanced.recoveryCount, 0);
   });
+
+  test(
+    'hybrid analyzer restores grounded gender and Gemini photo roles',
+    () async {
+      final analyzer = HybridProductAutoFillAnalyzer(
+        visualFactExtractor: const _VisualFactExtractor(),
+        textApi: _ResultApi(
+          const ProductAutoFillResult(
+            productGroupId: 'group-1',
+            categoryId: null,
+            suggestedCategoryIds: ['310260100'],
+            size: 'M',
+            brand: 'Stone Island',
+            rawBrand: 'STONE ISLAND',
+            rawSize: 'M 095',
+            productType: '반팔 티셔츠',
+            gender: ProductDetectedGender.review,
+            primaryColor: '네이비',
+            material: '면',
+            recommendedSize: null,
+            detectedCondition: ProductDetectedCondition.good,
+            features: [],
+            defects: [],
+            confidence: 0.95,
+            reviewReason: '성별 근거 부족',
+            fieldConfidences: {'gender': 0.2, 'category': 0.95},
+          ),
+        ),
+        openAiCredentialReader: const _CredentialReader(),
+        contextProvider: () => const ProductAutoFillPipelineContext(
+          workMode: SellerWorkMode.band,
+          sellerNotice: '',
+          pricingDescription: '',
+        ),
+        model: 'test-model',
+      );
+
+      final result = await analyzer.analyze(_listing(photoCount: 2), const [
+        _category,
+        _maleCategory,
+      ]);
+
+      expect(result.gender, ProductDetectedGender.male);
+      expect(result.fieldConfidences['gender'], 0.49);
+      expect(result.categoryId, _maleCategory.categoryId);
+      expect(result.fieldConfidences['category'], 0.49);
+      expect(result.confidence, 0.49);
+      expect(result.strictCategoryAssignment, isTrue);
+      expect(result.genderTieBreaker, isTrue);
+      expect(result.photoRoles, ['fullGarment', 'sizeLabel']);
+    },
+  );
+
+  test(
+    'hybrid analyzer keeps grounded auto-fill when OpenAI output is invalid',
+    () async {
+      final analyzer = HybridProductAutoFillAnalyzer(
+        visualFactExtractor: const _VisualFactExtractor(),
+        textApi: const _FailingTextApi(
+          ProductAutoFillException('상품 자동 입력 응답을 검증하지 못했습니다.'),
+        ),
+        openAiCredentialReader: const _CredentialReader(),
+        contextProvider: () => const ProductAutoFillPipelineContext(
+          workMode: SellerWorkMode.band,
+          sellerNotice: '',
+          pricingDescription: '',
+        ),
+        model: 'test-model',
+      );
+
+      final result = await analyzer.analyze(_listing(photoCount: 2), const [
+        _category,
+        _maleCategory,
+      ]);
+
+      expect(result.categoryId, _maleCategory.categoryId);
+      expect(result.productType, '반팔 티셔츠');
+      expect(result.rawBrand, 'STONE ISLAND');
+      expect(result.rawSize, 'M 095');
+      expect(result.gender, ProductDetectedGender.male);
+      expect(result.strictCategoryAssignment, isTrue);
+      expect(result.genderTieBreaker, isTrue);
+      expect(result.reviewReason, contains('Gemini 팩트'));
+    },
+  );
 }
 
 const _category = BunjangClothingCategory(
@@ -535,6 +793,14 @@ const _category = BunjangClothingCategory(
   category: '상의',
   item: '반팔 티셔츠',
   displayPath: '여성의류 > 상의 > 반팔 티셔츠',
+);
+
+const _maleCategory = BunjangClothingCategory(
+  categoryId: '320210100',
+  gender: '남성의류',
+  category: '상의',
+  item: '반팔 티셔츠',
+  displayPath: '남성의류 > 상의 > 반팔 티셔츠',
 );
 
 ProductListing _listing({required int photoCount}) {
@@ -610,6 +876,37 @@ final class _ResultApi implements ProductAutoFillApi {
     required String apiKey,
   }) async {
     return result;
+  }
+}
+
+final class _FailingTextApi implements ProductAutoFillApi {
+  const _FailingTextApi(this.error);
+
+  final ProductAutoFillException error;
+
+  @override
+  Future<ProductAutoFillResult> classify(
+    ProductAutoFillRequest request, {
+    required String apiKey,
+  }) => Future<ProductAutoFillResult>.error(error);
+}
+
+final class _VisualFactExtractor implements ProductVisualFactExtractor {
+  const _VisualFactExtractor();
+
+  @override
+  Future<ProductVisualFacts> extract(ProductListing product) async {
+    return const ProductVisualFacts(
+      productGroupId: 'group-1',
+      rawBrand: 'STONE ISLAND',
+      rawSize: 'M 095',
+      productType: '반팔 티셔츠',
+      gender: 'male',
+      genderEvidence: ['사이즈 라벨 095', '전체 형태'],
+      primaryColor: '네이비',
+      photoRoles: ['fullGarment', 'sizeLabel'],
+      confidences: {'gender': 0.93},
+    );
   }
 }
 
@@ -699,26 +996,6 @@ final class _ConcurrencyImageProvider implements ProductAutoFillImageProvider {
     active--;
     return Uint8List.fromList([1, 2, 3]);
   }
-}
-
-final class _TrackingThumbnailProvider implements PhotoThumbnailProvider {
-  _TrackingThumbnailProvider(this.bytes);
-
-  final Uint8List bytes;
-  int active = 0;
-  int maximumActive = 0;
-
-  @override
-  Future<Uint8List> loadThumbnail(PhotoAsset photo) async {
-    active++;
-    if (active > maximumActive) maximumActive = active;
-    await Future<void>.delayed(const Duration(milliseconds: 5));
-    active--;
-    return bytes;
-  }
-
-  @override
-  void clear() {}
 }
 
 final class _CredentialReader implements OpenAiCredentialReader {

@@ -26,6 +26,7 @@ class ProductListing {
     this.autoFillConfidence,
     this.autoFillMessage,
     this.suggestedCategoryIds = const <String>[],
+    this.genderTieBreaker = false,
   });
 
   final String id;
@@ -51,6 +52,10 @@ class ProductListing {
   final String? autoFillMessage;
   final List<String> suggestedCategoryIds;
 
+  /// The classifier assigned the required male category only as the final
+  /// fallback because no gender evidence was available.
+  final bool genderTieBreaker;
+
   ProductListing copyWith({
     String? id,
     String? sourceSignature,
@@ -74,6 +79,7 @@ class ProductListing {
     double? autoFillConfidence,
     String? autoFillMessage,
     List<String>? suggestedCategoryIds,
+    bool? genderTieBreaker,
   }) {
     return ProductListing(
       id: id ?? this.id,
@@ -102,6 +108,7 @@ class ProductListing {
       suggestedCategoryIds: List<String>.unmodifiable(
         suggestedCategoryIds ?? this.suggestedCategoryIds,
       ),
+      genderTieBreaker: genderTieBreaker ?? this.genderTieBreaker,
     );
   }
 
@@ -132,6 +139,7 @@ class ProductListing {
       autoFillConfidence: autoFillConfidence,
       autoFillMessage: autoFillMessage,
       suggestedCategoryIds: suggestedCategoryIds,
+      genderTieBreaker: genderTieBreaker,
     );
   }
 

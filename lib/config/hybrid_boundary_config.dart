@@ -4,8 +4,8 @@ final class HybridBoundaryConfig {
   const HybridBoundaryConfig._();
 
   static const String modelEnvironmentName = 'PHOTO_BOUNDARY_MODEL';
-  static const String defaultModel = 'gpt-5.4-nano';
-  static const String promptVersion = 'photo-boundary-v2';
+  static const String defaultModel = 'gemini-3.1-flash-lite';
+  static const String promptVersion = 'photo-boundary-v3';
   static const String algorithmVersion = 'local-dp-v2';
   static const String learningProfileVersion = 'boundary-profile-v2';
   static const String imageDetail = 'low';
@@ -16,9 +16,25 @@ final class HybridBoundaryConfig {
   static const double aiApplyConfidence = 0.82;
   static const double aiLearningWeight = 0.2;
   static const double maximumAiLearningWeight = 0.35;
+  static const bool escalationEnabled = false;
+  static const int maximumEscalationsPerAnalysis = 0;
+  static const String escalationModelEnvironmentName =
+      'PHOTO_BOUNDARY_ESCALATION_MODEL';
+
+  static String? get escalationModel {
+    final value = Platform.environment[escalationModelEnvironmentName]?.trim();
+    return value == null || value.isEmpty ? null : value;
+  }
 
   static String get model {
-    final configured = Platform.environment[modelEnvironmentName]?.trim();
-    return configured == null || configured.isEmpty ? defaultModel : configured;
+    return modelForEnvironment(Platform.environment);
+  }
+
+  static String modelForEnvironment(Map<String, String> environment) {
+    final configured = environment[modelEnvironmentName]?.trim();
+    if (configured == null || configured.isEmpty) {
+      return defaultModel;
+    }
+    return configured;
   }
 }

@@ -12,6 +12,7 @@ import '../models/product_photo_group.dart';
 import '../services/fast_local_photo_grouping_service.dart';
 import '../services/boundary_learning_service.dart';
 import '../services/hybrid_boundary_service.dart';
+import '../services/image_processing/image_worker_pool.dart';
 import '../services/local_boundary_refinement_service.dart';
 import '../services/openai_credential_store.dart';
 import '../services/photo_folder_service.dart';
@@ -50,6 +51,7 @@ class MainScreen extends StatefulWidget {
     this.productWorkspace,
     this.onOpenProductAnalysis,
     this.screenTitle = '사진 자동 분류',
+    this.imageWorkerPool,
   });
 
   final PhotoFolderService? folderService;
@@ -64,6 +66,7 @@ class MainScreen extends StatefulWidget {
   final ProductAnalysisWorkspace? productWorkspace;
   final VoidCallback? onOpenProductAnalysis;
   final String screenTitle;
+  final ImageWorkerPool? imageWorkerPool;
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -76,6 +79,8 @@ class _MainScreenState extends State<MainScreen> {
   late final PhotoGroupingCorrectionRepository _correctionRepository;
   late final HybridBoundaryResolver _boundaryResolver;
   late final BoundaryLearningRepository _learningRepository;
+  late final ImageWorkerPool _imageWorkerPool;
+  late final bool _ownsImageWorkerPool;
   PhotoClassificationStatus _status =
       PhotoClassificationStatus.folderNotSelected;
   List<PhotoAsset> _sortedPhotos = const <PhotoAsset>[];
@@ -102,12 +107,23 @@ class _MainScreenState extends State<MainScreen> {
   void initState() {
     super.initState();
     _folderService = widget.folderService ?? const WindowsPhotoFolderService();
-    _thumbnailProvider = widget.thumbnailProvider ?? ThumbnailService();
+    _ownsImageWorkerPool = widget.imageWorkerPool == null;
+    _imageWorkerPool = widget.imageWorkerPool ?? ImageWorkerPool();
+    _thumbnailProvider =
+        widget.thumbnailProvider ??
+        ThumbnailService(workerPool: _imageWorkerPool);
     _groupingRefiner =
-        widget.groupingRefiner ?? LocalBoundaryRefinementService();
+        widget.groupingRefiner ??
+        LocalBoundaryRefinementService(workerPool: _imageWorkerPool);
     _correctionRepository =
         widget.correctionRepository ?? LocalPhotoGroupingCorrectionService();
-    _boundaryResolver = widget.boundaryResolver ?? HybridBoundaryService();
+    _boundaryResolver =
+        widget.boundaryResolver ??
+        HybridBoundaryService(
+          imageProvider: LocalBoundaryImageProvider(
+            workerPool: _imageWorkerPool,
+          ),
+        );
     _learningRepository =
         widget.learningRepository ?? LocalBoundaryLearningService();
     unawaited(_loadLearningProfile());
@@ -116,6 +132,7 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     _thumbnailProvider.clear();
+    if (_ownsImageWorkerPool) unawaited(_imageWorkerPool.close());
     super.dispose();
   }
 
@@ -243,7 +260,12 @@ class _MainScreenState extends State<MainScreen> {
     });
     _publishAnalysisGroups();
     if (_refinementRunning) {
-      unawaited(_refineBoundaries(initial, revision));
+      // Let the first visible group enqueue its UI thumbnails before local
+      // feature extraction starts using the shared worker pool.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || revision != _classificationRevision) return;
+        unawaited(_refineBoundaries(initial, revision));
+      });
     }
   }
 

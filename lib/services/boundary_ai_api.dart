@@ -1,8 +1,11 @@
+// ignore_for_file: curly_braces_in_flow_control_structures
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import '../config/hybrid_boundary_config.dart';
+import '../config/ai_model_policy.dart';
 import '../models/hybrid_boundary.dart';
 import 'openai_credential_store.dart';
 
@@ -190,6 +193,175 @@ final class OpenAiBoundaryApi implements BoundaryAiApi {
         endpoint.fragment.isNotEmpty) {
       throw const BoundaryAiException('AI 요청 주소가 올바르지 않습니다.');
     }
+  }
+}
+
+/// Gemini-only visual boundary judge. The local grouping and JSONL learning
+/// history remain upstream of this class; this class only replaces the remote
+/// visual call for the 2–4 ambiguous photos.
+final class GeminiBoundaryApi implements BoundaryAiApi {
+  GeminiBoundaryApi({Uri? endpoint, this.allowInsecureLoopbackForTests = false})
+    : endpoint =
+          endpoint ??
+          Uri.parse('https://generativelanguage.googleapis.com/v1beta/models');
+
+  final Uri endpoint;
+  final bool allowInsecureLoopbackForTests;
+
+  @override
+  Future<BoundaryAiResponse> classify(
+    BoundaryAiRequest request, {
+    required String apiKey,
+  }) async {
+    final key = validateGoogleAiApiKey(apiKey);
+    final model = AiModelPolicy.validateProviderModel(
+      request.model,
+      AiProvider.google,
+    );
+    if (request.images.length < 2 ||
+        request.images.length > HybridBoundaryConfig.maximumImagesPerBoundary) {
+      throw const BoundaryAiException('AI 경계 판정 사진 수가 올바르지 않습니다.');
+    }
+    final base = endpoint.toString().replaceAll(RegExp(r'/$'), '');
+    final uri = Uri.parse('$base/$model:generateContent');
+    final loopback =
+        allowInsecureLoopbackForTests &&
+        uri.scheme == 'http' &&
+        (uri.host == 'localhost' || uri.host == '127.0.0.1');
+    if (!loopback &&
+        (uri.scheme != 'https' ||
+            uri.host != 'generativelanguage.googleapis.com')) {
+      throw const BoundaryAiException('Gemini 경계 판정 주소가 올바르지 않습니다.');
+    }
+    final client = HttpClient()
+      ..userAgent = 'NinetyNineSeller/gemini-boundary-v1';
+    try {
+      final http = await client
+          .postUrl(uri)
+          .timeout(const Duration(seconds: 15));
+      http.headers.set('x-goog-api-key', key);
+      http.headers.contentType = ContentType.json;
+      http.write(jsonEncode(_body(request)));
+      final response = await http.close().timeout(const Duration(seconds: 35));
+      final text = await utf8.decoder
+          .bind(response)
+          .join()
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != HttpStatus.ok)
+        throw BoundaryAiException(
+          'Gemini 경계 판정 실패 (HTTP ${response.statusCode})',
+        );
+      final decoded = jsonDecode(text);
+      if (decoded is! Map) throw const FormatException('not object');
+      return BoundaryAiResponse(
+        decision: _parseGeminiOutput(_geminiText(decoded), request),
+        inputTokens:
+            ((decoded['usageMetadata'] as Map?)?['promptTokenCount'] as num?)
+                ?.toInt() ??
+            0,
+        outputTokens:
+            ((decoded['usageMetadata'] as Map?)?['candidatesTokenCount']
+                    as num?)
+                ?.toInt() ??
+            0,
+      );
+    } on BoundaryAiException {
+      rethrow;
+    } on TimeoutException {
+      throw const BoundaryAiException('Gemini 경계 판정 시간이 초과되었습니다.');
+    } on SocketException {
+      throw const BoundaryAiException('인터넷 연결 없이 로컬 결과를 유지합니다.');
+    } on FormatException {
+      throw const BoundaryAiException('Gemini 경계 응답을 검증하지 못했습니다.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Map<String, Object?> _body(BoundaryAiRequest request) => <String, Object?>{
+    'contents': [
+      {
+        'role': 'user',
+        'parts': [
+          {
+            'text':
+                '사진 순서와 로컬 학습 결과를 근거로 경계 전후가 같은 상품인지 판정한다. 학습 기록·로컬 판단을 무시하지 말고, 불확실하면 confidence를 낮춘다. Return JSON only. boundary_index=${request.boundaryIndex}; local=${request.localDecision.storageName}.',
+          },
+          for (final image in request.images) ...[
+            {'text': image.id},
+            {
+              'inlineData': {
+                'mimeType': 'image/jpeg',
+                'data': base64Encode(image.jpegBytes),
+              },
+            },
+          ],
+        ],
+      },
+    ],
+    'generationConfig': {
+      'responseMimeType': 'application/json',
+      'responseSchema': {
+        'type': 'OBJECT',
+        'properties': {
+          'is_same_product': {'type': 'BOOLEAN'},
+          'confidence': {'type': 'NUMBER'},
+          'boundary_index': {'type': 'INTEGER'},
+          'reason': {'type': 'STRING'},
+        },
+        'required': [
+          'is_same_product',
+          'confidence',
+          'boundary_index',
+          'reason',
+        ],
+      },
+    },
+  };
+
+  static BoundaryAiDecision _parseGeminiOutput(
+    String text,
+    BoundaryAiRequest request,
+  ) {
+    final value = jsonDecode(text);
+    if (value is! Map ||
+        value['is_same_product'] is! bool ||
+        value['confidence'] is! num ||
+        value['boundary_index'] is! num ||
+        value['boundary_index']!.toInt() != request.boundaryIndex)
+      throw const FormatException('invalid schema');
+    final confidence = (value['confidence'] as num).toDouble();
+    if (!confidence.isFinite || confidence < 0 || confidence > 1)
+      throw const FormatException('invalid confidence');
+    final reason = value['reason']?.toString().toLowerCase() ?? '';
+    return BoundaryAiDecision(
+      boundaryId: request.boundaryId,
+      decision: value['is_same_product']! as bool
+          ? ProductBoundaryDecision.sameProduct
+          : ProductBoundaryDecision.newProduct,
+      confidence: confidence,
+      reasonCode: reason.contains('label')
+          ? BoundaryReasonCode.labelToFront
+          : reason.contains('front') || reason.contains('new')
+          ? BoundaryReasonCode.newFrontView
+          : reason.contains('uncertain') || reason.contains('insufficient')
+          ? BoundaryReasonCode.insufficientEvidence
+          : BoundaryReasonCode.visualSimilarity,
+    );
+  }
+
+  static String _geminiText(Map value) {
+    final candidates = value['candidates'];
+    if (candidates is! List || candidates.isEmpty)
+      throw const FormatException('candidate missing');
+    final parts = (candidates.first as Map?)?['content'] is Map
+        ? ((candidates.first as Map)['content'] as Map)['parts']
+        : null;
+    if (parts is! List) throw const FormatException('parts missing');
+    for (final part in parts) {
+      if (part is Map && part['text'] is String) return part['text'] as String;
+    }
+    throw const FormatException('text missing');
   }
 }
 
