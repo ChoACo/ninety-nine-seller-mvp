@@ -11,11 +11,11 @@ abstract final class AppConfig {
 
   static const String versionName = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '0.3.3',
+    defaultValue: '0.3.4',
   );
   static const int buildNumber = int.fromEnvironment(
     'APP_BUILD',
-    defaultValue: 18,
+    defaultValue: 19,
   );
 
   static AppUpdateService createUpdateService() =>

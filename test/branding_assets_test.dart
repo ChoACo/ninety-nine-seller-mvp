@@ -14,7 +14,7 @@ void main() {
     expect(icon, (width: 1024, height: 1024));
     final settingsSource = File(
       'lib/screens/settings_screen.dart',
-    ).readAsStringSync();
+    ).readAsStringSync().replaceAll('\r\n', '\n');
     expect(settingsSource, contains("Image.asset(\n          '$path'"));
   });
 
