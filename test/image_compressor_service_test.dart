@@ -58,7 +58,9 @@ void main() {
     final handled = server.first.then((request) async {
       final body =
           jsonDecode(await utf8.decoder.bind(request).join()) as Map;
-      received.addAll((body['messages'] as List).single as List);
+      final message =
+          (body['messages'] as List).single as Map<String, dynamic>;
+      received.addAll(message['content'] as List);
       request.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
@@ -82,7 +84,7 @@ void main() {
     await client.complete(
       apiKey: 'sk-or-v1-test-local-key-abcdefghijklmnopqrstuvwxyz',
       request: UnifiedLlmRequest(
-        model: 'google/gemini-2.5-flash:free',
+        model: 'google/gemini-2.5-flash',
         messages: [
           UnifiedLlmMessage(
             role: UnifiedLlmRole.user,

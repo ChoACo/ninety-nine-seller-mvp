@@ -33,18 +33,27 @@ final class UnifiedLlmMessage {
 
   bool get isVision => images.isNotEmpty;
 
-  Object toRequestBody() => isVision
-      ? <Object>[
-          {'type': 'text', 'text': text},
-          for (final image in images)
-            <String, Object?>{
-              'type': 'image_url',
-              'image_url': <String, String>{
-                'url': 'data:image/jpeg;base64,${base64Encode(image.jpegBytes)}',
+  Object toRequestBody() {
+    final roleKey = switch (role) {
+      UnifiedLlmRole.system => 'system',
+      UnifiedLlmRole.user => 'user',
+      UnifiedLlmRole.assistant => 'assistant',
+    };
+    final content = isVision
+        ? <Object>[
+            {'type': 'text', 'text': text},
+            for (final image in images)
+              <String, Object?>{
+                'type': 'image_url',
+                'image_url': <String, String>{
+                  'url':
+                      'data:image/jpeg;base64,${base64Encode(image.jpegBytes)}',
+                },
               },
-            },
-        ]
-      : text;
+          ]
+        : text;
+    return <String, Object>{'role': roleKey, 'content': content};
+  }
 }
 
 /// One normalized request body. Only the model name changes per pipeline stage;

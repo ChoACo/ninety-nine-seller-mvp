@@ -49,7 +49,7 @@ void main() {
     final response = await client.complete(
       apiKey: testKey,
       request: const UnifiedLlmRequest(
-        model: 'google/gemini-2.5-flash:free',
+        model: 'google/gemini-2.5-flash',
         messages: [
           UnifiedLlmMessage(role: UnifiedLlmRole.user, text: 'hello'),
         ],
@@ -68,9 +68,12 @@ void main() {
     );
     expect(received['authorization'], 'Bearer $testKey');
     final body = received['body']! as Map<String, dynamic>;
-    expect(body['model'], 'google/gemini-2.5-flash:free');
+    expect(body['model'], 'google/gemini-2.5-flash');
     expect(body['response_format'], {'type': 'json_object'});
-    expect((body['messages'] as List<dynamic>).single, 'hello');
+    final message =
+        (body['messages'] as List<dynamic>).single as Map<String, dynamic>;
+    expect(message['role'], 'user');
+    expect(message['content'], 'hello');
   });
 
   test('sends vision images as base64 data urls', () async {
@@ -101,7 +104,7 @@ void main() {
     await client.complete(
       apiKey: testKey,
       request: UnifiedLlmRequest(
-        model: 'qwen/qwen-2-vl-7b-instruct:free',
+        model: 'qwen/qwen3-vl-8b-instruct',
         messages: [
           UnifiedLlmMessage(
             role: UnifiedLlmRole.user,
@@ -118,8 +121,10 @@ void main() {
     );
     await handled;
 
-    final content =
-        (receivedBody!['messages']! as List<dynamic>).single as List<dynamic>;
+    final message =
+        (receivedBody!['messages']! as List<dynamic>).single
+            as Map<String, dynamic>;
+    final content = message['content'] as List<dynamic>;
     final image = content
         .whereType<Map<String, dynamic>>()
         .firstWhere((item) => item['type'] == 'image_url');
@@ -157,7 +162,7 @@ void main() {
       client.complete(
         apiKey: testKey,
         request: const UnifiedLlmRequest(
-          model: 'google/gemini-2.5-flash:free',
+          model: 'google/gemini-2.5-flash',
           messages: [
             UnifiedLlmMessage(role: UnifiedLlmRole.user, text: 'hello'),
           ],
@@ -208,7 +213,7 @@ void main() {
       final future = client.complete(
         apiKey: testKey,
         request: const UnifiedLlmRequest(
-          model: 'google/gemini-2.5-flash:free',
+          model: 'google/gemini-2.5-flash',
           messages: [
             UnifiedLlmMessage(role: UnifiedLlmRole.user, text: 'hello'),
           ],
