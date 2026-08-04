@@ -32,9 +32,16 @@ class ApiStatusWidget extends StatelessWidget {
         };
         final limit = monitor.limit;
         final remaining = monitor.remaining;
-        final label = remaining == null || limit == null
-            ? 'API HP: -- / --'
-            : 'API HP: $remaining / $limit';
+        final creditRemaining = monitor.creditRemaining;
+        final creditLimit = monitor.creditLimit;
+        final label = creditRemaining != null
+            ? creditLimit != null
+                ? 'API HP: \$${creditRemaining.toStringAsFixed(2)} / '
+                      '\$${creditLimit.toStringAsFixed(2)}'
+                : 'API HP: \$${creditRemaining.toStringAsFixed(2)}'
+            : remaining == null || limit == null
+                ? 'API HP: -- / --'
+                : 'API HP: $remaining / $limit';
         final paused = monitor.isPaused;
         final pauseLabel = paused
             ? '일시 정지 · ${monitor.pausedRemaining.inSeconds.ceil()}초 후 재개'

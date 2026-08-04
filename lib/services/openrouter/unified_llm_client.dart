@@ -131,6 +131,53 @@ final class LlmRateLimitSnapshot {
   }
 }
 
+/// Credit balance of the master key as reported by `GET /api/v1/key`.
+///
+/// OpenRouter deliberately omits `X-RateLimit-*` headers from successful
+/// inference responses, so the remaining "HP" must come from the key endpoint
+/// instead. `limit`/`remaining` describe the optional per-key credit cap and
+/// are null when the key is unlimited.
+final class LlmCreditSnapshot {
+  const LlmCreditSnapshot({
+    this.remaining,
+    this.limit,
+    this.usage,
+    this.isFreeTier,
+    this.label,
+  });
+
+  final double? remaining;
+  final double? limit;
+  final double? usage;
+  final bool? isFreeTier;
+  final String? label;
+
+  bool get hasCreditInfo => remaining != null || limit != null || usage != null;
+
+  static const LlmCreditSnapshot empty = LlmCreditSnapshot();
+
+  static LlmCreditSnapshot fromJson(dynamic decoded) {
+    final data = decoded is Map ? decoded['data'] : null;
+    if (data is! Map) throw const FormatException('data');
+    double? number(String key) {
+      final value = data[key];
+      if (value is num) return value.toDouble();
+      if (value == null) return null;
+      throw const FormatException('number');
+    }
+
+    return LlmCreditSnapshot(
+      remaining: number('limit_remaining'),
+      limit: number('limit'),
+      usage: number('usage'),
+      isFreeTier: data['is_free_tier'] is bool
+          ? data['is_free_tier']! as bool
+          : null,
+      label: data['label']?.toString(),
+    );
+  }
+}
+
 final class UnifiedLlmResponse {
   const UnifiedLlmResponse({
     required this.text,
@@ -280,10 +327,76 @@ final class UnifiedLlmClient {
     }
   }
 
+  /// Queries `GET /api/v1/key` to read the current key's credit balance. This
+  /// is the only reliable way to show remaining quota: OpenRouter omits the
+  /// `X-RateLimit-*` headers from successful inference responses.
+  Future<LlmCreditSnapshot> fetchCreditSnapshot({
+    required String apiKey,
+    CancellationToken? cancellationToken,
+  }) async {
+    cancellationToken?.throwIfCancelled();
+    final key = validateOpenRouterApiKey(apiKey);
+    _validateEndpoint();
+    final client = HttpClient()..userAgent = 'NinetyNineSeller/openrouter-v1';
+    final unregisterCancel = cancellationToken?.onCancel(
+      () => client.close(force: true),
+    );
+    try {
+      final httpRequest = await client
+          .getUrl(
+            endpoint.resolve(OpenRouterAiConfig.keyPath),
+          )
+          .timeout(OpenRouterAiConfig.connectTimeout);
+      httpRequest.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
+      httpRequest.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      httpRequest.headers.set(
+        'HTTP-Referer',
+        'https://github.com/ninety-nineseller',
+      );
+      httpRequest.headers.set('X-Title', 'NinetyNineSeller');
+      final response = await httpRequest
+          .close()
+          .timeout(OpenRouterAiConfig.responseTimeout);
+      final body = await utf8.decoder
+          .bind(response)
+          .join()
+          .timeout(OpenRouterAiConfig.readTimeout);
+      if (response.statusCode != HttpStatus.ok) {
+        throw UnifiedLlmException(
+          _errorMessage(response.statusCode, body),
+          statusCode: response.statusCode,
+        );
+      }
+      return LlmCreditSnapshot.fromJson(jsonDecode(body));
+    } on UnifiedLlmException {
+      rethrow;
+    } on TimeoutException {
+      if (cancellationToken?.isCancelled ?? false) {
+        throw const OperationCancelledException();
+      }
+      throw const UnifiedLlmException(
+        'AI 요청 시간이 초과되었습니다.',
+        retryable: true,
+      );
+    } on SocketException {
+      if (cancellationToken?.isCancelled ?? false) {
+        throw const OperationCancelledException();
+      }
+      throw const UnifiedLlmException(
+        '인터넷 연결을 확인해 주세요.',
+        retryable: true,
+      );
+    } on FormatException {
+      throw const UnifiedLlmException('AI 응답 형식을 검증하지 못했습니다.');
+    } finally {
+      unregisterCancel?.call();
+      client.close(force: true);
+    }
+  }
+
   /// Returns the request with every image part passed through [compressor].
   /// Non-vision requests are returned untouched.
   Future<UnifiedLlmRequest> _compress(UnifiedLlmRequest request) async {
-    if (!request.isVision) return request;
     var changed = false;
     final messages = <UnifiedLlmMessage>[];
     for (final message in request.messages) {

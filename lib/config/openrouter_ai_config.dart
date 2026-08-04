@@ -12,6 +12,11 @@ final class OpenRouterAiConfig {
 
   static const String baseUrl = 'https://openrouter.ai/api/v1';
   static const String chatCompletionsPath = '/chat/completions';
+
+  /// Current key + credit probe. Returns the per-key credit cap and remaining
+  /// credits, which OpenRouter does not expose through `X-RateLimit-*` headers
+  /// on successful inference responses.
+  static const String keyPath = '/key';
   static const String promptVersion = 'openrouter-ensemble-v2';
 
   /// Phase 1 - fast boundary routing (2-4 ambiguous photos).

@@ -68,6 +68,26 @@ void main() {
     expect(_barColor(tester), Colors.red.shade600);
   });
 
+  testWidgets('shows the credit balance as the HP label when available', (
+    tester,
+  ) async {
+    final monitor = ApiQuotaMonitor();
+    addTearDown(monitor.dispose);
+
+    await tester.pumpWidget(_host(monitor));
+    monitor.updateCredit(
+      const LlmCreditSnapshot(remaining: 87.66, limit: 100),
+    );
+    await tester.pump();
+
+    expect(find.text('API HP: \$87.66 / \$100.00'), findsOneWidget);
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byKey(const Key('api-hp-bar')),
+    );
+    expect(bar.value, closeTo(87.66 / 100, 0.01));
+    expect(_barColor(tester), Colors.green.shade600);
+  });
+
   testWidgets('shows a pause countdown while the gate is resting', (tester) async {
     final monitor = ApiQuotaMonitor();
     addTearDown(monitor.dispose);

@@ -40,6 +40,7 @@ final class ApiQuotaMonitor extends ChangeNotifier {
   final Duration maximumPause;
 
   LlmRateLimitSnapshot _latest = LlmRateLimitSnapshot.empty;
+  LlmCreditSnapshot _credit = LlmCreditSnapshot.empty;
   DateTime? _resumeAt;
   Timer? _pauseTimer;
   Completer<void>? _pauseGate;
@@ -49,11 +50,17 @@ final class ApiQuotaMonitor extends ChangeNotifier {
   String? _lastFallbackModel;
 
   LlmRateLimitSnapshot get latest => _latest;
+  LlmCreditSnapshot get credit => _credit;
 
   int? get limit => _latest.limitRequests;
   int? get remaining => _latest.remainingRequests;
   int? get limitTokens => _latest.limitTokens;
   int? get remainingTokens => _latest.remainingTokens;
+
+  double? get creditRemaining => _credit.remaining;
+  double? get creditLimit => _credit.limit;
+  double? get creditUsage => _credit.usage;
+  bool? get creditIsFreeTier => _credit.isFreeTier;
 
   bool get isPaused => _isPaused;
   DateTime? get resumeAt => _resumeAt;
@@ -62,8 +69,22 @@ final class ApiQuotaMonitor extends ChangeNotifier {
   String? get lastFallbackModel => _lastFallbackModel;
 
   /// Fraction of the limit that is still available, clamped to `0..1`, or null
-  /// until the first response arrives. This is the HP gauge value.
+  /// until a usable quota value arrives. This is the HP gauge value.
+  ///
+  /// The credit balance from `GET /api/v1/key` takes precedence when present;
+  /// otherwise the `x-ratelimit-*` request snapshot (only sent by OpenRouter on
+  /// 429 responses) is used as a fallback.
   double? get healthRatio {
+    final creditLimitValue = creditLimit;
+    final creditRemainingValue = creditRemaining;
+    if (creditLimitValue != null &&
+        creditLimitValue > 0 &&
+        creditRemainingValue != null) {
+      return (creditRemainingValue / creditLimitValue).clamp(0.0, 1.0);
+    }
+    if (creditRemainingValue != null) {
+      return creditRemainingValue > 0 ? 1.0 : 0.0;
+    }
     final limitValue = limit;
     final remainingValue = remaining;
     if (limitValue == null || limitValue <= 0 || remainingValue == null) {
@@ -93,6 +114,13 @@ final class ApiQuotaMonitor extends ChangeNotifier {
     if (snapshot.limited) {
       _pauseFor(_resetDurationFor(snapshot));
     }
+    notifyListeners();
+  }
+
+  /// Records the credit balance reported by `GET /api/v1/key`. Drives the HP
+  /// bar; does not affect the 429 pause gate.
+  void updateCredit(LlmCreditSnapshot snapshot) {
+    _credit = snapshot;
     notifyListeners();
   }
 

@@ -43,6 +43,44 @@ void main() {
     expect(monitor.level, ApiQuotaLevel.unknown);
   });
 
+  test('credit balance drives the HP ratio when present', () {
+    final monitor = ApiQuotaMonitor();
+    addTearDown(monitor.dispose);
+
+    monitor.updateCredit(
+      const LlmCreditSnapshot(remaining: 87.66, limit: 100),
+    );
+
+    expect(monitor.creditRemaining, 87.66);
+    expect(monitor.creditLimit, 100);
+    expect(monitor.healthRatio, closeTo(87.66 / 100, 0.0001));
+    expect(monitor.level, ApiQuotaLevel.healthy);
+  });
+
+  test('unlimited key with a positive balance is treated as full HP', () {
+    final monitor = ApiQuotaMonitor();
+    addTearDown(monitor.dispose);
+
+    monitor.updateCredit(const LlmCreditSnapshot(remaining: 12.34));
+
+    expect(monitor.healthRatio, 1.0);
+    expect(monitor.level, ApiQuotaLevel.healthy);
+  });
+
+  test('credit takes precedence over request rate-limit HP', () {
+    final monitor = ApiQuotaMonitor();
+    addTearDown(monitor.dispose);
+
+    monitor.update(
+      const LlmRateLimitSnapshot(limitRequests: 20, remainingRequests: 1),
+    );
+    monitor.updateCredit(
+      const LlmCreditSnapshot(remaining: 87.66, limit: 100),
+    );
+
+    expect(monitor.healthRatio, closeTo(0.8766, 0.0001));
+  });
+
   test('exhausted quota (remaining <= 0) pauses the gate', () {
     final monitor = ApiQuotaMonitor();
     addTearDown(monitor.dispose);

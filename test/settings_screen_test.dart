@@ -126,6 +126,51 @@ void main() {
   );
 
   testWidgets(
+    'OpenRouter connection test shows the credit balance from /api/v1/key',
+    (tester) async {
+      const savedKey =
+          'sk-or-v1-test-credit-secret-abcdefghijklmnopqrstuvwxyz0123456789';
+      final store = _MemoryOpenRouterCredentialStore()..key = savedKey;
+      final monitor = ApiQuotaMonitor();
+      String? probedKey;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsScreen(
+            openRouterCredentialStore: store,
+            openRouterConnectionTester: (key) async {
+              probedKey = key;
+              return const OpenRouterConnectionResult(
+                succeeded: true,
+                summary: '잔여 크레딧 \$87.66 / \$100.00',
+                credit: LlmCreditSnapshot(
+                  remaining: 87.66,
+                  limit: 100,
+                  usage: 12.34,
+                ),
+              );
+            },
+            apiQuotaMonitor: monitor,
+            checkForUpdatesOnStart: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _scrollToOpenRouter(tester);
+
+      await tester.tap(find.byKey(const Key('test-openrouter-api-key-button')));
+      await tester.pumpAndSettle();
+
+      expect(probedKey, savedKey);
+      expect(store.lastConnectionSucceeded, isTrue);
+      expect(store.lastConnectionMessage, contains('잔여 크레딧 \$87.66'));
+      expect(monitor.creditRemaining, 87.66);
+      expect(monitor.creditLimit, 100);
+      expect(find.text('API HP: \$87.66 / \$100.00'), findsOneWidget);
+      expect(find.textContaining('연결 성공!'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'OpenRouter connection failure redacts the key and records the outcome',
     (tester) async {
       const key =

@@ -153,6 +153,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (result.succeeded || result.rateLimit.limitRequests != null) {
         monitor.update(result.rateLimit);
       }
+      if (result.succeeded || result.credit.hasCreditInfo) {
+        monitor.updateCredit(result.credit);
+      }
       await _openRouterCredentialStore.recordConnectionResult(
         succeeded: result.succeeded,
         message: result.summary ?? result.error ?? 'OpenRouter 연결 확인',

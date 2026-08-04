@@ -229,4 +229,74 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 10)),
   );
+
+  test('fetchCreditSnapshot GETs /api/v1/key and parses credit fields',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final handled = server.first.then((request) async {
+      expect(request.uri.path, '/key');
+      expect(
+        request.headers.value(HttpHeaders.authorizationHeader),
+        'Bearer $testKey',
+      );
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'data': {
+              'label': 'main',
+              'limit': 100,
+              'limit_remaining': 87.66,
+              'usage': 12.34,
+              'is_free_tier': false,
+            },
+          }),
+        );
+      await request.response.close();
+    });
+
+    final client = UnifiedLlmClient(
+      endpoint: Uri.parse(
+        'http://127.0.0.1:${server.port}/api/v1/chat/completions',
+      ),
+      allowInsecureLoopbackForTests: true,
+    );
+    final credit = await client.fetchCreditSnapshot(apiKey: testKey);
+    await handled;
+
+    expect(credit.remaining, 87.66);
+    expect(credit.limit, 100);
+    expect(credit.usage, 12.34);
+    expect(credit.isFreeTier, isFalse);
+    expect(credit.label, 'main');
+    expect(credit.hasCreditInfo, isTrue);
+  });
+
+  test('fetchCreditSnapshot surfaces an invalid key as a failure', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.first.then((request) async {
+      request.response
+        ..statusCode = HttpStatus.unauthorized
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode({'error': {'message': 'Invalid API key'}}));
+      await request.response.close();
+    });
+
+    final client = UnifiedLlmClient(
+      endpoint: Uri.parse(
+        'http://127.0.0.1:${server.port}/api/v1/chat/completions',
+      ),
+      allowInsecureLoopbackForTests: true,
+    );
+    await expectLater(
+      client.fetchCreditSnapshot(apiKey: testKey),
+      throwsA(
+        isA<UnifiedLlmException>()
+            .having((e) => e.statusCode, 'statusCode', HttpStatus.unauthorized),
+      ),
+    );
+  });
 }
