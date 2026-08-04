@@ -235,7 +235,7 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final handled = server.first.then((request) async {
-      expect(request.uri.path, '/key');
+      expect(request.uri.path, '/api/v1/key');
       expect(
         request.headers.value(HttpHeaders.authorizationHeader),
         'Bearer $testKey',

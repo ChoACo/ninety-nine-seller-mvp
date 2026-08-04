@@ -8,6 +8,7 @@ import '../config/app_config.dart';
 import '../config/openrouter_ai_config.dart';
 import '../models/ai_pipeline_metrics.dart';
 import '../services/app_update_service.dart';
+import '../services/legacy_credential_cleanup_service.dart';
 import '../services/openrouter/api_quota_monitor.dart';
 import '../services/openrouter/openrouter_connection_service.dart';
 import '../services/openrouter/openrouter_credential_store.dart';
@@ -20,6 +21,7 @@ class SettingsScreen extends StatefulWidget {
     this.openRouterConnectionTester,
     this.apiQuotaMonitor,
     this.updateService,
+    this.legacyCredentialCleaner,
     this.exitForUpdate,
     this.checkForUpdatesOnStart = true,
   });
@@ -28,6 +30,7 @@ class SettingsScreen extends StatefulWidget {
   final OpenRouterConnectionTester? openRouterConnectionTester;
   final ApiQuotaMonitor? apiQuotaMonitor;
   final AppUpdateService? updateService;
+  final LegacyCredentialCleaner? legacyCredentialCleaner;
   final VoidCallback? exitForUpdate;
   final bool checkForUpdatesOnStart;
 
@@ -39,11 +42,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _openRouterKeyController = TextEditingController();
   late final OpenRouterCredentialStore _openRouterCredentialStore;
   late final OpenRouterConnectionTester _openRouterConnectionTester;
+  late final LegacyCredentialCleaner _legacyCredentialCleaner;
   late final AppUpdateService _updateService;
   late Future<OpenRouterCredentialMetadata> _openRouterCredentialMetadata;
+  late Future<LegacyCredentialSnapshot> _legacyCredentialSnapshot;
   AppUpdateManifest? _availableUpdate;
   String _updateStatus = '업데이트를 확인하지 않았습니다.';
   bool _credentialBusy = false;
+  bool _legacyBusy = false;
   bool _updateBusy = false;
 
   @override
@@ -54,6 +60,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         WindowsDpapiOpenRouterCredentialStore();
     _openRouterConnectionTester =
         widget.openRouterConnectionTester ?? defaultOpenRouterConnectionTester();
+    _legacyCredentialCleaner =
+        widget.legacyCredentialCleaner ?? DefaultLegacyCredentialCleaner();
+    _legacyCredentialSnapshot = _legacyCredentialCleaner.snapshot();
     _updateService = widget.updateService ?? AppConfig.createUpdateService();
     _openRouterCredentialMetadata = _openRouterCredentialStore.metadata();
     if (widget.checkForUpdatesOnStart) {
@@ -176,6 +185,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  void _reloadLegacyCredentialSnapshot() {
+    if (!mounted) return;
+    setState(() {
+      _legacyCredentialSnapshot = _legacyCredentialCleaner.snapshot();
+    });
+  }
+
+  Future<void> _deleteLegacyCredentials() async {
+    if (_legacyBusy) return;
+    final snapshot = await _legacyCredentialSnapshot;
+    if (!mounted) return;
+    if (snapshot.isEmpty) {
+      _showMessage('삭제할 레거시 AI 키가 없습니다.');
+      return;
+    }
+    final confirmed =
+        await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('레거시 AI 키 삭제'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '과거에 사용하던 Gemini/OpenAI 키를 삭제합니다. '
+                  '현재 사용 중인 OpenRouter 키는 삭제되지 않습니다.',
+                ),
+                if (snapshot.localFiles.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Text('로컬 파일:', style: TextStyle(fontWeight: FontWeight.bold)),
+                  for (final name in snapshot.localFiles) Text(name),
+                ],
+                if (snapshot.environmentNames.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  const Text('환경변수:', style: TextStyle(fontWeight: FontWeight.bold)),
+                  for (final name in snapshot.environmentNames) Text(name),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('취소'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('삭제'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!confirmed || !mounted) return;
+    setState(() => _legacyBusy = true);
+    try {
+      final result = await _legacyCredentialCleaner.deleteAll();
+      _reloadLegacyCredentialSnapshot();
+      final removed = <String>[
+        ...result.deletedLocalFiles,
+        ...result.deletedEnvironmentNames,
+      ];
+      if (removed.isEmpty && result.errors.isEmpty) {
+        _showMessage('삭제할 레거시 AI 키가 없습니다.');
+      } else if (removed.isEmpty) {
+        _showMessage('레거시 AI 키 삭제에 실패했습니다.');
+      } else {
+        _showMessage('레거시 AI 키 ${removed.length}개를 삭제했습니다.');
+      }
+    } on LegacyCredentialCleanupException catch (error) {
+      _showMessage(error.message);
+    } finally {
+      if (mounted) setState(() => _legacyBusy = false);
+    }
+  }
+
   Future<void> _checkForUpdate({bool automatic = false}) async {
     if (_updateBusy) return;
     setState(() {
@@ -259,6 +344,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _buildAppHeader(context),
               const SizedBox(height: 20),
               _buildOpenRouterCredentialCard(context),
+              const SizedBox(height: 16),
+              _buildLegacyCredentialCard(context),
               const SizedBox(height: 16),
               _buildAiMetricsCard(context),
               const SizedBox(height: 16),
@@ -379,6 +466,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 12),
                     ApiStatusWidget(quotaMonitor: quotaMonitor),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLegacyCredentialCard(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '레거시 AI 키 정리',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '과거에 사용하던 Gemini/OpenAI 키(로컬 파일·환경변수)를 한 번에 '
+              '삭제합니다. 현재 사용 중인 OpenRouter 키는 삭제되지 않습니다.',
+            ),
+            const SizedBox(height: 12),
+            FutureBuilder<LegacyCredentialSnapshot>(
+              future: _legacyCredentialSnapshot,
+              builder: (context, snapshot) {
+                final data = snapshot.data;
+                if (data == null) {
+                  return const Text('레거시 키를 확인하고 있습니다…');
+                }
+                if (data.isEmpty) {
+                  return const Text(
+                    '삭제할 레거시 Gemini/OpenAI 키가 없습니다.',
+                    key: Key('legacy-cleanup-empty'),
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '발견된 레거시 키 ${data.count}개',
+                      key: const Key('legacy-cleanup-count'),
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    if (data.localFiles.isNotEmpty)
+                      Text('로컬 파일: ${data.localFiles.join(', ')}'),
+                    if (data.environmentNames.isNotEmpty)
+                      Text('환경변수: ${data.environmentNames.join(', ')}'),
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(
+                      key: const Key('delete-legacy-keys-button'),
+                      onPressed: _legacyBusy
+                          ? null
+                          : _deleteLegacyCredentials,
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('레거시 키 삭제'),
+                    ),
                   ],
                 );
               },

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/screens/settings_screen.dart';
+import 'package:ninety_nine_seller_mvp/services/legacy_credential_cleanup_service.dart';
 import 'package:ninety_nine_seller_mvp/services/openrouter/api_quota_monitor.dart';
 import 'package:ninety_nine_seller_mvp/services/openrouter/openrouter_connection_service.dart';
 import 'package:ninety_nine_seller_mvp/services/openrouter/openrouter_credential_store.dart';
@@ -171,6 +172,60 @@ void main() {
   );
 
   testWidgets(
+    'legacy Gemini/OpenAI keys are listed and deleted with confirmation',
+    (tester) async {
+      final cleaner = _FakeLegacyCredentialCleaner(
+        current: const LegacyCredentialSnapshot(
+          localFiles: <String>['google_ai_key.dpapi', 'openai_key.dpapi'],
+          environmentNames: <String>['OPENAI_API_KEY'],
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsScreen(
+            openRouterCredentialStore: _MemoryOpenRouterCredentialStore(),
+            legacyCredentialCleaner: cleaner,
+            checkForUpdatesOnStart: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('delete-legacy-keys-button')),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('발견된 레거시 키 3개'), findsOneWidget);
+      expect(find.textContaining('google_ai_key.dpapi'), findsOneWidget);
+      expect(find.textContaining('OPENAI_API_KEY'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('delete-legacy-keys-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('레거시 AI 키 삭제'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilledButton, '삭제'));
+      await tester.pumpAndSettle();
+
+      expect(cleaner.deleteCount, 1);
+      expect(find.textContaining('3개를 삭제했습니다'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('legacy-cleanup-empty')),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('legacy-cleanup-empty')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
     'OpenRouter connection failure redacts the key and records the outcome',
     (tester) async {
       const key =
@@ -246,6 +301,32 @@ final class _MemoryOpenRouterCredentialStore
   Future<void> write(String apiKey) async {
     key = validateOpenRouterApiKey(apiKey);
     writes++;
+  }
+}
+
+final class _FakeLegacyCredentialCleaner implements LegacyCredentialCleaner {
+  _FakeLegacyCredentialCleaner({required this.current});
+
+  LegacyCredentialSnapshot current;
+  int deleteCount = 0;
+
+  @override
+  Future<LegacyCredentialSnapshot> snapshot() async => current;
+
+  @override
+  Future<LegacyCredentialCleanupResult> deleteAll() async {
+    deleteCount++;
+    current = const LegacyCredentialSnapshot(
+      localFiles: <String>[],
+      environmentNames: <String>[],
+    );
+    return const LegacyCredentialCleanupResult(
+      deletedLocalFiles: <String>[
+        'google_ai_key.dpapi',
+        'openai_key.dpapi',
+      ],
+      deletedEnvironmentNames: <String>['OPENAI_API_KEY'],
+    );
   }
 }
 

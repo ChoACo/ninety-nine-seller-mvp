@@ -79,5 +79,5 @@ String _creditSummary(LlmCreditSnapshot credit) {
   if (credit.isFreeTier == true) {
     return '무료 티어 · 잔여 크레딧 없음';
   }
-  return '연결 확인됨 · 크레딧 상한 미설정';
+  return '연결 확인됨';
 }

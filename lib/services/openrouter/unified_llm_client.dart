@@ -157,23 +157,22 @@ final class LlmCreditSnapshot {
   static const LlmCreditSnapshot empty = LlmCreditSnapshot();
 
   static LlmCreditSnapshot fromJson(dynamic decoded) {
-    final data = decoded is Map ? decoded['data'] : null;
-    if (data is! Map) throw const FormatException('data');
-    double? number(String key) {
-      final value = data[key];
+    final root = decoded is Map ? decoded : null;
+    final data = root?['data'];
+    final Map source = data is Map ? data : (root ?? const <Object?, Object?>{});
+    double? number(dynamic value) {
       if (value is num) return value.toDouble();
-      if (value == null) return null;
-      throw const FormatException('number');
+      if (value is String) return double.tryParse(value.trim());
+      return null;
     }
 
+    final isFreeTier = source['is_free_tier'];
     return LlmCreditSnapshot(
-      remaining: number('limit_remaining'),
-      limit: number('limit'),
-      usage: number('usage'),
-      isFreeTier: data['is_free_tier'] is bool
-          ? data['is_free_tier']! as bool
-          : null,
-      label: data['label']?.toString(),
+      remaining: number(source['limit_remaining']),
+      limit: number(source['limit']),
+      usage: number(source['usage']),
+      isFreeTier: isFreeTier is bool ? isFreeTier : null,
+      label: source['label']?.toString(),
     );
   }
 }
@@ -343,9 +342,7 @@ final class UnifiedLlmClient {
     );
     try {
       final httpRequest = await client
-          .getUrl(
-            endpoint.resolve(OpenRouterAiConfig.keyPath),
-          )
+          .getUrl(_keyEndpoint())
           .timeout(OpenRouterAiConfig.connectTimeout);
       httpRequest.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
       httpRequest.headers.set(HttpHeaders.acceptHeader, 'application/json');
@@ -367,7 +364,11 @@ final class UnifiedLlmClient {
           statusCode: response.statusCode,
         );
       }
-      return LlmCreditSnapshot.fromJson(jsonDecode(body));
+      try {
+        return LlmCreditSnapshot.fromJson(jsonDecode(body));
+      } on FormatException {
+        return LlmCreditSnapshot.empty;
+      }
     } on UnifiedLlmException {
       rethrow;
     } on TimeoutException {
@@ -386,12 +387,26 @@ final class UnifiedLlmClient {
         '인터넷 연결을 확인해 주세요.',
         retryable: true,
       );
-    } on FormatException {
-      throw const UnifiedLlmException('AI 응답 형식을 검증하지 못했습니다.');
     } finally {
       unregisterCancel?.call();
       client.close(force: true);
     }
+  }
+
+  /// Resolves the credit-probe URL. The key endpoint lives on the same origin
+  /// as the chat completions endpoint, so `endpoint.resolve('/key')` would drop
+  /// the `/api/v1` prefix; instead the known `/chat/completions` suffix is
+  /// swapped for `/key`.
+  Uri _keyEndpoint() {
+    final path = endpoint.path;
+    if (path.endsWith(OpenRouterAiConfig.chatCompletionsPath)) {
+      final prefix = path.substring(
+        0,
+        path.length - OpenRouterAiConfig.chatCompletionsPath.length,
+      );
+      return endpoint.replace(path: '$prefix${OpenRouterAiConfig.keyPath}');
+    }
+    return Uri.parse('${OpenRouterAiConfig.baseUrl}${OpenRouterAiConfig.keyPath}');
   }
 
   /// Returns the request with every image part passed through [compressor].
