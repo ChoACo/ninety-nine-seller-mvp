@@ -4,7 +4,7 @@ final class HybridBoundaryConfig {
   const HybridBoundaryConfig._();
 
   static const String modelEnvironmentName = 'PHOTO_BOUNDARY_MODEL';
-  static const String defaultModel = 'google/gemini-2.5-flash:free';
+  static const String defaultModel = 'google/gemini-2.5-flash';
   static const String promptVersion = 'photo-boundary-v3';
   static const String algorithmVersion = 'local-dp-v2';
   static const String learningProfileVersion = 'boundary-profile-v2';

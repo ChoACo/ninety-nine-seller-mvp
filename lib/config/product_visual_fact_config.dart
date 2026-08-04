@@ -4,7 +4,7 @@ final class ProductVisualFactConfig {
   const ProductVisualFactConfig._();
 
   static const String modelEnvironmentName = 'PRODUCT_VISUAL_FACT_MODEL';
-  static const String defaultModel = 'google/gemini-2.5-flash:free';
+  static const String defaultModel = 'google/gemini-2.5-flash';
   static const String promptOrPolicyVersion = 'product-visual-facts-v5';
   static const String preprocessingPolicyVersion = 'smart-crop-v2-384-two';
   static const int maximumImages = 2;
