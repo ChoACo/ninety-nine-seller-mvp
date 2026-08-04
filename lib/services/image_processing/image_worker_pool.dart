@@ -6,19 +6,22 @@ import 'dart:math' as math;
 
 import 'image_processing_models.dart';
 import 'image_worker.dart';
+import '../openrouter/api_quota_monitor.dart';
 
 final class ImageWorkerPool {
   ImageWorkerPool({
     int? workerCount,
     int? maximumConcurrentDecodes,
     int? maximumQueuedTasks,
+    ApiQuotaMonitor? quotaMonitor,
   }) : workerCount = workerCount ?? defaultWorkerCount,
        maximumConcurrentDecodes =
            maximumConcurrentDecodes ??
            math.min(workerCount ?? defaultWorkerCount, 2),
        maximumQueuedTasks =
            maximumQueuedTasks ??
-           math.max(2, (workerCount ?? defaultWorkerCount) * 2) {
+           math.max(2, (workerCount ?? defaultWorkerCount) * 2),
+       quotaMonitor = quotaMonitor ?? ApiQuotaMonitor.instance {
     if (this.workerCount < 1 || this.workerCount > 4) {
       throw ArgumentError.value(this.workerCount, 'workerCount');
     }
@@ -35,6 +38,8 @@ final class ImageWorkerPool {
     _admission = _AdmissionGate(
       this.maximumConcurrentDecodes + this.maximumQueuedTasks,
     );
+    _quotaListener = _handleQuotaChanged;
+    this.quotaMonitor.addListener(_quotaListener!);
   }
 
   static int get defaultWorkerCount =>
@@ -43,10 +48,12 @@ final class ImageWorkerPool {
   final int workerCount;
   final int maximumConcurrentDecodes;
   final int maximumQueuedTasks;
+  final ApiQuotaMonitor quotaMonitor;
   late final _AdmissionGate _admission;
   final Queue<_WorkerHandle> _idleWorkers = Queue<_WorkerHandle>();
   final Queue<_QueuedTask> _pending = Queue<_QueuedTask>();
   final List<_WorkerHandle> _workers = <_WorkerHandle>[];
+  void Function()? _quotaListener;
   Future<void>? _initialization;
   bool _closed = false;
   int _running = 0;
@@ -128,6 +135,7 @@ final class ImageWorkerPool {
 
   void _dispatch() {
     while (!_closed &&
+        !quotaMonitor.isPaused &&
         _pending.isNotEmpty &&
         _idleWorkers.isNotEmpty &&
         _running < maximumConcurrentDecodes) {
@@ -135,6 +143,13 @@ final class ImageWorkerPool {
       final queued = _pending.removeFirst();
       _execute(worker, queued);
     }
+  }
+
+  /// Fired by the quota monitor when the pause window ends (or a 429 arrives);
+  /// resumes dispatching any tasks that were admitted while paused.
+  void _handleQuotaChanged() {
+    if (_closed || quotaMonitor.isPaused) return;
+    _dispatch();
   }
 
   void _execute(_WorkerHandle worker, _QueuedTask queued) {
@@ -217,6 +232,7 @@ final class ImageWorkerPool {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    quotaMonitor.removeListener(_quotaListener!);
     _admission.close();
     while (_pending.isNotEmpty) {
       final task = _pending.removeFirst();

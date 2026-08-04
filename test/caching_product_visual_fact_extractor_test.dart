@@ -13,6 +13,7 @@ import 'package:ninety_nine_seller_mvp/services/caching_product_visual_fact_extr
 import 'package:ninety_nine_seller_mvp/services/image_processing/image_worker_pool.dart';
 import 'package:ninety_nine_seller_mvp/services/product_auto_fill_service.dart';
 import 'package:ninety_nine_seller_mvp/services/product_visual_fact_service.dart';
+import 'package:ninety_nine_seller_mvp/utils/cancellation_token.dart';
 
 void main() {
   test(
@@ -227,7 +228,10 @@ final class _CountingExtractor implements ProductVisualFactExtractor {
   int calls = 0;
 
   @override
-  Future<ProductVisualFacts> extract(ProductListing product) async {
+  Future<ProductVisualFacts> extract(
+    ProductListing product, {
+    CancellationToken? cancellationToken,
+  }) async {
     calls++;
     await gate?.future;
     if (calls <= failuresBeforeSuccess) {

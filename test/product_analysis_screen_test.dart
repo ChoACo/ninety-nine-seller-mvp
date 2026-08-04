@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/catalog/bunjang_clothing_category.dart';
@@ -11,6 +13,7 @@ import 'package:ninety_nine_seller_mvp/screens/product_analysis_screen.dart';
 import 'package:ninety_nine_seller_mvp/services/product_auto_fill_service.dart';
 import 'package:ninety_nine_seller_mvp/services/product_pricing_policy.dart';
 import 'package:ninety_nine_seller_mvp/services/product_recognition_learning_service.dart';
+import 'package:ninety_nine_seller_mvp/utils/cancellation_token.dart';
 
 void main() {
   testWidgets(
@@ -219,6 +222,86 @@ void main() {
     expect(edited.tags.split(' '), isNot(contains('M')));
   });
 
+  testWidgets(
+    'cancelling the edit dialog discards changes and disposes its own '
+    'controllers so reopening it starts from a clean state',
+    (tester) async {
+      final workspace = ProductAnalysisWorkspace()
+        ..syncGroups([_group()], sourceFolderPath: r'C:\photos');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ProductAnalysisScreen(
+            workspace: workspace,
+            onOpenExport: () {},
+            categoryRepository: const _CategoryRepository(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('edit-product-group-1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('product-name-field')),
+        '취소될 이름',
+      );
+      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+
+      expect(workspace.items.single.productName, isNot('취소될 이름'));
+
+      // Reopening the dialog must build a brand-new EditItemDialog state
+      // (and therefore brand-new controllers) instead of reusing anything
+      // left over from the cancelled instance.
+      await tester.tap(find.byKey(const Key('edit-product-group-1')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('product-name-field')))
+            .controller!
+            .text,
+        workspace.items.single.productName,
+      );
+      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'leaving the analysis screen while auto-fill is running cancels the '
+    'background AI/HTTP work instead of leaving it to run unattended',
+    (tester) async {
+      final workspace = ProductAnalysisWorkspace()
+        ..syncGroups([_group()], sourceFolderPath: r'C:\photos');
+      final analyzer = _CancellationTrackingAnalyzer();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ProductAnalysisScreen(
+            workspace: workspace,
+            onOpenExport: () {},
+            categoryRepository: const _CategoryRepository(),
+            autoFillAnalyzer: analyzer,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('auto-fill-product-group-1')));
+      await tester.pump();
+      await analyzer.started.future;
+
+      expect(analyzer.lastToken, isNotNull);
+      expect(analyzer.lastToken!.isCancelled, isFalse);
+
+      // Replacing the whole widget tree tears down ProductAnalysisScreen's
+      // state, exactly like navigating away from it would.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+
+      expect(analyzer.lastToken!.isCancelled, isTrue);
+    },
+  );
+
   testWidgets('batch auto-fill stops after a provider-wide request error', (
     tester,
   ) async {
@@ -308,14 +391,41 @@ ProductPhotoGroup _group({String id = 'group-1', int displayOrder = 1}) {
   );
 }
 
+/// Records the [CancellationToken] passed to [analyze] and only resolves
+/// once that token is cancelled, mirroring how a real leaf implementation
+/// (an aborted HTTP client) reacts to cancellation instead of continuing to
+/// run in the background forever.
+final class _CancellationTrackingAnalyzer implements ProductAutoFillAnalyzer {
+  final Completer<void> started = Completer<void>();
+  CancellationToken? lastToken;
+
+  @override
+  Future<ProductAutoFillResult> analyze(
+    ProductListing product,
+    List<BunjangClothingCategory> allowedCategories, {
+    CancellationToken? cancellationToken,
+  }) {
+    lastToken = cancellationToken;
+    if (!started.isCompleted) started.complete();
+    final completer = Completer<ProductAutoFillResult>();
+    cancellationToken?.onCancel(() {
+      if (!completer.isCompleted) {
+        completer.completeError(const OperationCancelledException());
+      }
+    });
+    return completer.future;
+  }
+}
+
 final class _UnavailableModelAnalyzer implements ProductAutoFillAnalyzer {
   int calls = 0;
 
   @override
   Future<ProductAutoFillResult> analyze(
     ProductListing product,
-    List<BunjangClothingCategory> allowedCategories,
-  ) async {
+    List<BunjangClothingCategory> allowedCategories, {
+    CancellationToken? cancellationToken,
+  }) async {
     calls++;
     throw const ProductAutoFillException('상품 자동 입력 실패 (HTTP 400: 추론 옵션 호환 오류)');
   }
@@ -351,8 +461,9 @@ final class _FakeAutoFillAnalyzer implements ProductAutoFillAnalyzer {
   @override
   Future<ProductAutoFillResult> analyze(
     ProductListing product,
-    List<BunjangClothingCategory> allowedCategories,
-  ) async {
+    List<BunjangClothingCategory> allowedCategories, {
+    CancellationToken? cancellationToken,
+  }) async {
     return ProductAutoFillResult(
       productGroupId: product.id,
       categoryId: '310260100',

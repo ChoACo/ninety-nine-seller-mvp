@@ -6,8 +6,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-final class OpenAiCredentialException implements Exception {
-  const OpenAiCredentialException(this.message);
+final class OpenRouterCredentialException implements Exception {
+  const OpenRouterCredentialException(this.message);
 
   final String message;
 
@@ -19,34 +19,11 @@ abstract interface class ApiKeyReader {
   Future<String?> read();
 }
 
-abstract interface class OpenAiCredentialReader implements ApiKeyReader {}
+abstract interface class OpenRouterCredentialReader implements ApiKeyReader {}
 
-abstract interface class OpenAiCredentialWriter {
+abstract interface class OpenRouterCredentialWriter {
   Future<bool> isConfigured();
-
-  Future<OpenAiCredentialMetadata> metadata();
-
-  Future<void> write(String apiKey);
-
-  Future<void> recordConnectionResult({
-    required bool succeeded,
-    required String message,
-  });
-
-  Future<void> delete();
-}
-
-abstract interface class OpenAiCredentialStore
-    implements OpenAiCredentialReader, OpenAiCredentialWriter {}
-
-/// Google AI credentials use the same Windows CurrentUser DPAPI boundary as
-/// OpenAI credentials, but are kept in a separate file so replacing either
-/// provider key never affects the other provider.
-abstract interface class GoogleAiCredentialReader implements ApiKeyReader {}
-
-abstract interface class GoogleAiCredentialWriter {
-  Future<bool> isConfigured();
-  Future<OpenAiCredentialMetadata> metadata();
+  Future<OpenRouterCredentialMetadata> metadata();
   Future<void> write(String apiKey);
   Future<void> recordConnectionResult({
     required bool succeeded,
@@ -55,13 +32,11 @@ abstract interface class GoogleAiCredentialWriter {
   Future<void> delete();
 }
 
-abstract interface class GoogleAiCredentialStore
-    implements GoogleAiCredentialReader, GoogleAiCredentialWriter {}
+abstract interface class OpenRouterCredentialStore
+    implements OpenRouterCredentialReader, OpenRouterCredentialWriter {}
 
-typedef GoogleAiCredentialMetadata = OpenAiCredentialMetadata;
-
-final class OpenAiCredentialMetadata {
-  const OpenAiCredentialMetadata({
+final class OpenRouterCredentialMetadata {
+  const OpenRouterCredentialMetadata({
     required this.configured,
     this.changedAt,
     this.connectionSucceeded,
@@ -82,13 +57,13 @@ final class OpenAiCredentialMetadata {
     'connectionCheckedAt': connectionCheckedAt?.toUtc().toIso8601String(),
   };
 
-  factory OpenAiCredentialMetadata.fromJson(
+  factory OpenRouterCredentialMetadata.fromJson(
     Map<String, Object?> json, {
     required bool configured,
   }) {
     DateTime? date(String key) =>
         DateTime.tryParse(json[key]?.toString() ?? '')?.toLocal();
-    return OpenAiCredentialMetadata(
+    return OpenRouterCredentialMetadata(
       configured: configured,
       changedAt: date('changedAt'),
       connectionSucceeded: json['connectionSucceeded'] is bool
@@ -102,29 +77,33 @@ final class OpenAiCredentialMetadata {
   }
 }
 
-/// Stores the OpenAI API key for the current Windows account.
+/// Stores the single OpenRouter master key for the current Windows account.
 ///
 /// The plaintext key is sent to a short-lived PowerShell process through
 /// standard input, protected with Windows DPAPI, and only the ciphertext is
 /// written to disk. The key is never passed on the process command line.
-final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
-  WindowsDpapiOpenAiCredentialStore({String? credentialPath})
+/// Every phase of the multi-agent ensemble (boundary, visual facts,
+/// copywriting) authenticates with this one key.
+final class WindowsDpapiOpenRouterCredentialStore
+    implements OpenRouterCredentialStore {
+  WindowsDpapiOpenRouterCredentialStore({String? credentialPath})
     : credentialPath = credentialPath ?? defaultCredentialPath();
 
   final String credentialPath;
-
   String get metadataPath => '$credentialPath.metadata.json';
 
   static String defaultCredentialPath() {
     final localAppData = Platform.environment['LOCALAPPDATA']?.trim();
     if (localAppData == null || localAppData.isEmpty) {
-      throw const OpenAiCredentialException('Windows 사용자 설정 폴더를 찾지 못했습니다.');
+      throw const OpenRouterCredentialException(
+        'Windows 사용자 설정 폴더를 찾지 못했습니다.',
+      );
     }
     return p.join(
       localAppData,
       'NinetyNineSeller',
       'config',
-      'openai_key.dpapi',
+      'openrouter_key.dpapi',
     );
   }
 
@@ -136,23 +115,23 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
   }
 
   @override
-  Future<OpenAiCredentialMetadata> metadata() async {
+  Future<OpenRouterCredentialMetadata> metadata() async {
     final configured = await isConfigured();
     final file = File(metadataPath);
     if (!await file.exists()) {
-      return OpenAiCredentialMetadata(configured: configured);
+      return OpenRouterCredentialMetadata(configured: configured);
     }
     try {
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map) {
-        return OpenAiCredentialMetadata(configured: configured);
+        return OpenRouterCredentialMetadata(configured: configured);
       }
-      return OpenAiCredentialMetadata.fromJson(
+      return OpenRouterCredentialMetadata.fromJson(
         Map<String, Object?>.from(decoded),
         configured: configured,
       );
     } on Object {
-      return OpenAiCredentialMetadata(configured: configured);
+      return OpenRouterCredentialMetadata(configured: configured);
     }
   }
 
@@ -163,15 +142,18 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     if (!await file.exists()) return null;
     final protectedText = (await file.readAsString()).trim();
     if (protectedText.isEmpty) return null;
-    final plaintext = await _runDpapi(_unprotectScript, protectedText);
-    return validateOpenAiApiKey(plaintext);
+    return validateOpenRouterApiKey(
+      await _runDpapi(_unprotectScript, protectedText),
+    );
   }
 
   @override
   Future<void> write(String apiKey) async {
     _requireWindows();
-    final normalized = validateOpenAiApiKey(apiKey);
-    final protectedText = await _runDpapi(_protectScript, normalized);
+    final protectedText = await _runDpapi(
+      _protectScript,
+      validateOpenRouterApiKey(apiKey),
+    );
     final file = File(credentialPath);
     await file.parent.create(recursive: true);
     final temporary = File(
@@ -182,7 +164,10 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
       if (await file.exists()) await file.delete();
       await temporary.rename(file.path);
       await _writeMetadata(
-        OpenAiCredentialMetadata(configured: true, changedAt: DateTime.now()),
+        OpenRouterCredentialMetadata(
+          configured: true,
+          changedAt: DateTime.now(),
+        ),
       );
     } finally {
       if (await temporary.exists()) await temporary.delete();
@@ -197,7 +182,7 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     _requireWindows();
     final current = await metadata();
     await _writeMetadata(
-      OpenAiCredentialMetadata(
+      OpenRouterCredentialMetadata(
         configured: current.configured,
         changedAt: current.changedAt,
         connectionSucceeded: succeeded,
@@ -207,7 +192,7 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
     );
   }
 
-  Future<void> _writeMetadata(OpenAiCredentialMetadata value) async {
+  Future<void> _writeMetadata(OpenRouterCredentialMetadata value) async {
     final file = File(metadataPath);
     await file.parent.create(recursive: true);
     final temporary = File(
@@ -237,81 +222,90 @@ final class WindowsDpapiOpenAiCredentialStore implements OpenAiCredentialStore {
 
   void _requireWindows() {
     if (!Platform.isWindows) {
-      throw const OpenAiCredentialException('OpenAI 키 보관은 Windows에서만 지원합니다.');
+      throw const OpenRouterCredentialException(
+        'OpenRouter 키 보관은 Windows에서만 지원합니다.',
+      );
     }
   }
 }
 
-final class WindowsDpapiGoogleAiCredentialStore
-    implements GoogleAiCredentialStore {
-  WindowsDpapiGoogleAiCredentialStore({String? credentialPath})
-    : credentialPath = credentialPath ?? defaultCredentialPath();
+/// Plain-JSON vault alternative to DPAPI. Stores the single master key at
+/// `<LOCALAPPDATA>\NinetyNineSeller\config\.ninety_nine_vault.json`. It is
+/// intentionally not encrypted: prefer [WindowsDpapiOpenRouterCredentialStore]
+/// on Windows, and use this only for non-Windows or portable setups.
+final class VaultFileOpenRouterCredentialStore
+    implements OpenRouterCredentialStore {
+  VaultFileOpenRouterCredentialStore({String? vaultPath})
+    : vaultPath = vaultPath ?? defaultVaultPath();
 
-  final String credentialPath;
-  String get metadataPath => '$credentialPath.metadata.json';
+  final String vaultPath;
 
-  static String defaultCredentialPath() {
+  static String defaultVaultPath() {
     final localAppData = Platform.environment['LOCALAPPDATA']?.trim();
     if (localAppData == null || localAppData.isEmpty) {
-      throw const OpenAiCredentialException('Windows 사용자 설정 폴더를 찾지 못했습니다.');
+      throw const OpenRouterCredentialException(
+        'Windows 사용자 설정 폴더를 찾지 못했습니다.',
+      );
     }
     return p.join(
       localAppData,
       'NinetyNineSeller',
       'config',
-      'google_ai_key.dpapi',
+      '.ninety_nine_vault.json',
     );
   }
 
+  static const String _keyName = 'openrouterApiKey';
+
   @override
   Future<bool> isConfigured() async {
-    if (!Platform.isWindows) return false;
-    final file = File(credentialPath);
+    final file = File(vaultPath);
     return await file.exists() && await file.length() > 0;
   }
 
   @override
-  Future<OpenAiCredentialMetadata> metadata() async {
+  Future<OpenRouterCredentialMetadata> metadata() async {
     final configured = await isConfigured();
-    final file = File(metadataPath);
-    if (!await file.exists())
-      return OpenAiCredentialMetadata(configured: configured);
-    try {
-      final decoded = jsonDecode(await file.readAsString());
-      return decoded is Map
-          ? OpenAiCredentialMetadata.fromJson(
-              Map<String, Object?>.from(decoded),
-              configured: configured,
-            )
-          : OpenAiCredentialMetadata(configured: configured);
-    } on Object {
-      return OpenAiCredentialMetadata(configured: configured);
+    final decoded = await _readJson();
+    if (decoded == null) {
+      return OpenRouterCredentialMetadata(configured: configured);
     }
+    final changedAt = DateTime.tryParse(
+      decoded['changedAt']?.toString() ?? '',
+    )?.toLocal();
+    final connectionSucceeded = decoded['connectionSucceeded'];
+    return OpenRouterCredentialMetadata(
+      configured: configured,
+      changedAt: changedAt,
+      connectionSucceeded: connectionSucceeded is bool
+          ? connectionSucceeded
+          : null,
+      connectionMessage: _safeMetadataMessage(
+        decoded['connectionMessage']?.toString(),
+      ),
+      connectionCheckedAt: DateTime.tryParse(
+        decoded['connectionCheckedAt']?.toString() ?? '',
+      )?.toLocal(),
+    );
   }
 
   @override
   Future<String?> read() async {
-    _requireWindows();
-    final file = File(credentialPath);
-    if (!await file.exists()) return null;
-    final protectedText = (await file.readAsString()).trim();
-    if (protectedText.isEmpty) return null;
-    return validateGoogleAiApiKey(
-      await _runDpapi(_unprotectScript, protectedText),
-    );
+    final decoded = await _readJson();
+    final value = decoded?[_keyName]?.toString();
+    if (value == null || value.trim().isEmpty) return null;
+    return validateOpenRouterApiKey(value);
   }
 
   @override
   Future<void> write(String apiKey) async {
-    _requireWindows();
-    final protectedText = await _runDpapi(
-      _protectScript,
-      validateGoogleAiApiKey(apiKey),
-    );
-    await _replaceFile(credentialPath, protectedText);
-    await _writeMetadata(
-      OpenAiCredentialMetadata(configured: true, changedAt: DateTime.now()),
-    );
+    final current = await _readJson() ?? <String, Object?>{};
+    final updated = <String, Object?>{
+      ...current,
+      _keyName: validateOpenRouterApiKey(apiKey),
+      'changedAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    await _writeJson(updated);
   }
 
   @override
@@ -319,51 +313,48 @@ final class WindowsDpapiGoogleAiCredentialStore
     required bool succeeded,
     required String message,
   }) async {
-    _requireWindows();
-    final current = await metadata();
-    await _writeMetadata(
-      OpenAiCredentialMetadata(
-        configured: current.configured,
-        changedAt: current.changedAt,
-        connectionSucceeded: succeeded,
-        connectionMessage: _safeMetadataMessage(message),
-        connectionCheckedAt: DateTime.now(),
-      ),
-    );
+    final current = await _readJson() ?? <String, Object?>{};
+    await _writeJson(<String, Object?>{
+      ...current,
+      'connectionSucceeded': succeeded,
+      'connectionMessage': _safeMetadataMessage(message),
+      'connectionCheckedAt': DateTime.now().toUtc().toIso8601String(),
+    });
   }
 
-  Future<void> _writeMetadata(OpenAiCredentialMetadata value) =>
-      _replaceFile(metadataPath, jsonEncode(value.toJson()));
+  @override
+  Future<void> delete() async {
+    final file = File(vaultPath);
+    if (await file.exists()) await file.delete();
+  }
 
-  Future<void> _replaceFile(String path, String contents) async {
-    final file = File(path);
+  Future<Map<String, Object?>?> _readJson() async {
+    final file = File(vaultPath);
+    if (!await file.exists()) return null;
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      return decoded is Map ? Map<String, Object?>.from(decoded) : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _writeJson(Map<String, Object?> value) async {
+    final file = File(vaultPath);
     await file.parent.create(recursive: true);
     final temporary = File(
       '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
     );
     try {
-      await temporary.writeAsString(contents, encoding: utf8, flush: true);
+      await temporary.writeAsString(
+        jsonEncode(value),
+        encoding: utf8,
+        flush: true,
+      );
       if (await file.exists()) await file.delete();
       await temporary.rename(file.path);
     } finally {
       if (await temporary.exists()) await temporary.delete();
-    }
-  }
-
-  @override
-  Future<void> delete() async {
-    _requireWindows();
-    for (final path in <String>[credentialPath, metadataPath]) {
-      final file = File(path);
-      if (await file.exists()) await file.delete();
-    }
-  }
-
-  void _requireWindows() {
-    if (!Platform.isWindows) {
-      throw const OpenAiCredentialException(
-        'Google AI 키 보관은 Windows에서만 지원합니다.',
-      );
     }
   }
 }
@@ -379,6 +370,10 @@ String? _safeMetadataMessage(String? value) {
 /// Removes credential-shaped values before text reaches UI, logs, or metadata.
 String redactSensitiveText(Object? value) {
   var redacted = value?.toString() ?? '';
+  redacted = redacted.replaceAll(
+    RegExp(r'\bsk-or-v1-[A-Za-z0-9_-]{16,}', caseSensitive: false),
+    'sk-or-v1-***',
+  );
   redacted = redacted.replaceAll(
     RegExp(r'\bsk-[A-Za-z0-9_-]{8,}', caseSensitive: false),
     'sk-***',
@@ -425,35 +420,19 @@ String redactSensitiveText(Object? value) {
   return redacted;
 }
 
-String validateOpenAiApiKey(String value) {
-  final normalized = value.trim();
-  if (!RegExp(r'^sk-[A-Za-z0-9_-]{20,}$').hasMatch(normalized)) {
-    throw const OpenAiCredentialException('OpenAI API 키 형식이 올바르지 않습니다.');
-  }
-  return normalized;
-}
-
-String validateGoogleAiApiKey(String value) {
+String validateOpenRouterApiKey(String value) {
   var normalized = value.trim();
   final assignment = RegExp(
-    r'^(?:GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_AI_API_KEY)\s*=\s*',
+    r'^(?:OPENROUTER_API_KEY|OPENROUTER_KEY)\s*=\s*',
     caseSensitive: false,
   ).firstMatch(normalized);
   if (assignment != null) {
     normalized = normalized.substring(assignment.end).trim();
   }
-  if (normalized.length >= 2 &&
-      ((normalized.startsWith('"') && normalized.endsWith('"')) ||
-          (normalized.startsWith("'") && normalized.endsWith("'")))) {
-    normalized = normalized.substring(1, normalized.length - 1).trim();
-  }
-  final placeholder = normalized.toUpperCase();
-  if (normalized.length < 20 ||
-      normalized.length > 512 ||
-      RegExp(r'\s|[\x00-\x1F\x7F]').hasMatch(normalized) ||
-      placeholder.contains('YOUR_API_KEY') ||
-      placeholder == 'API_KEY') {
-    throw const OpenAiCredentialException('Google AI API 키 형식이 올바르지 않습니다.');
+  if (!RegExp(r'^sk-or-v1-[A-Za-z0-9_\-]{16,}$').hasMatch(normalized)) {
+    throw const OpenRouterCredentialException(
+      'OpenRouter API 키 형식이 올바르지 않습니다.',
+    );
   }
   return normalized;
 }
@@ -470,7 +449,9 @@ Future<String> _runDpapi(String script, String input) async {
       script,
     ], mode: ProcessStartMode.normal);
   } on ProcessException {
-    throw const OpenAiCredentialException('Windows 보안 저장소를 시작하지 못했습니다.');
+    throw const OpenRouterCredentialException(
+      'Windows 보안 저장소를 시작하지 못했습니다.',
+    );
   }
 
   process.stdin.write(input);
@@ -481,8 +462,8 @@ Future<String> _runDpapi(String script, String input) async {
   final output = (await stdoutFuture).trim();
   await stderrFuture;
   if (exitCode != 0 || output.isEmpty) {
-    throw const OpenAiCredentialException(
-      'Windows 보안 저장소에서 OpenAI 키를 처리하지 못했습니다.',
+    throw const OpenRouterCredentialException(
+      'Windows 보안 저장소에서 OpenRouter 키를 처리하지 못했습니다.',
     );
   }
   return output;

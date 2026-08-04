@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/config/app_config.dart';
 import 'package:ninety_nine_seller_mvp/services/app_update_service.dart';
-import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/openrouter_credential_store.dart';
 
 void main() {
   test('version and build defaults match pubspec', () {
@@ -31,7 +31,7 @@ void main() {
     expect(main, contains(r'L"\uBC34\uB4DC\uC6A9 \uD310\uB9E4\uAE30"'));
     expect(installer, contains('#define MyAppName "밴드용 판매기"'));
     expect(
-      WindowsDpapiOpenAiCredentialStore.defaultCredentialPath(),
+      WindowsDpapiOpenRouterCredentialStore.defaultCredentialPath(),
       contains('NinetyNineSeller'),
     );
   });

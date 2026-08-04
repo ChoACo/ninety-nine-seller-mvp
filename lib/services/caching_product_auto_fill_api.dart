@@ -3,25 +3,28 @@ import 'dart:convert';
 import '../config/product_auto_fill_config.dart';
 import '../models/ai_pipeline_metrics.dart';
 import '../models/product_auto_fill.dart';
+import '../utils/cancellation_token.dart';
 import 'ai_cache/ai_cache_key_builder.dart';
 import 'ai_cache/ai_response_cache.dart';
 import 'ai_cache/file_ai_response_cache.dart';
 import 'ai_cache/single_flight_request_registry.dart';
+import 'openrouter/openrouter_product_auto_fill_api.dart';
 import 'product_auto_fill_service.dart';
 
-/// Text-only cache for OpenAI product copy. Failed, timed-out, rate-limited,
-/// malformed, and otherwise exceptional requests never reach [cache.write].
+/// Text-only cache for OpenRouter product copy. Failed, timed-out,
+/// rate-limited, malformed, and otherwise exceptional requests never reach
+/// [cache.write].
 final class CachingProductAutoFillApi implements ProductAutoFillApi {
   CachingProductAutoFillApi({
     ProductAutoFillApi? delegate,
     AiResponseCache? cache,
     SingleFlightRequestRegistry? singleFlightRegistry,
-  }) : delegate = delegate ?? OpenAiProductAutoFillApi(),
+  }) : delegate = delegate ?? OpenRouterProductAutoFillApi(),
        cache = cache ?? FileAiResponseCache(),
        singleFlightRegistry =
            singleFlightRegistry ?? SingleFlightRequestRegistry();
 
-  static const _namespace = 'openai-product-copy';
+  static const _namespace = 'openrouter-product-copy';
   static const _payloadVersion = 1;
 
   final ProductAutoFillApi delegate;
@@ -32,9 +35,14 @@ final class CachingProductAutoFillApi implements ProductAutoFillApi {
   Future<ProductAutoFillResult> classify(
     ProductAutoFillRequest request, {
     required String apiKey,
+    CancellationToken? cancellationToken,
   }) async {
     if (request.images.isNotEmpty || request.visualFacts == null) {
-      return delegate.classify(request, apiKey: apiKey);
+      return delegate.classify(
+        request,
+        apiKey: apiKey,
+        cancellationToken: cancellationToken,
+      );
     }
     final key = AiCacheKeyBuilder.buildText(
       namespace: _namespace,
@@ -48,11 +56,18 @@ final class CachingProductAutoFillApi implements ProductAutoFillApi {
       return hit;
     }
     _metric(request, cacheMisses: 1);
+    // See CachingProductVisualFactExtractor for the same single-flight
+    // cancellation caveat: only the caller that actually starts the shared
+    // flight can abort its underlying HTTP call.
     return singleFlightRegistry.run(key, () async {
       final secondHit = await _read(key);
       if (secondHit != null) return secondHit;
       try {
-        final result = await delegate.classify(request, apiKey: apiKey);
+        final result = await delegate.classify(
+          request,
+          apiKey: apiKey,
+          cancellationToken: cancellationToken,
+        );
         await _write(key, result);
         return result;
       } on Object {
@@ -119,7 +134,7 @@ final class CachingProductAutoFillApi implements ProductAutoFillApi {
     bool success = false,
   }) => AiPipelineMetricsRegistry.instance.record(
     AiPipelineMetricEvent(
-      provider: 'openai',
+      provider: 'openrouter',
       model: request.model,
       stage: AiPipelineStage.productCopy,
       cacheHits: cacheHits,

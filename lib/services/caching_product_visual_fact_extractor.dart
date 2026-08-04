@@ -5,20 +5,22 @@ import '../models/photo_asset.dart';
 import '../models/product_listing.dart';
 import '../models/product_visual_facts.dart';
 import '../models/ai_pipeline_metrics.dart';
+import '../utils/cancellation_token.dart';
 import 'ai_cache/ai_cache_key_builder.dart';
 import 'ai_cache/ai_response_cache.dart';
 import 'ai_cache/file_ai_response_cache.dart';
 import 'ai_cache/single_flight_request_registry.dart';
 import 'image_processing/image_processing_models.dart';
 import 'image_processing/image_worker_pool.dart';
+import 'openrouter/ensemble_visual_fact_extractor.dart';
 import 'product_auto_fill_service.dart';
 import 'product_visual_fact_service.dart';
 
 typedef ProductVisualFactImageBytesReader =
     Future<Uint8List> Function(PhotoAsset photo);
 
-/// Adds persistent, content-addressed caching without changing the Gemini
-/// extractor's API or error behavior.
+/// Adds persistent, content-addressed caching without changing the OpenRouter
+/// ensemble extractor's API or error behavior.
 final class CachingProductVisualFactExtractor
     implements ProductVisualFactExtractor {
   factory CachingProductVisualFactExtractor({
@@ -31,11 +33,7 @@ final class CachingProductVisualFactExtractor
     String promptOrPolicyVersion =
         ProductVisualFactConfig.promptOrPolicyVersion,
   }) {
-    final resolvedModel =
-        model ??
-        (delegate is GeminiProductVisualFactExtractor
-            ? delegate.model
-            : ProductVisualFactConfig.model);
+    final resolvedModel = model ?? ProductVisualFactConfig.model;
     final resolvedPool = workerPool ?? ImageWorkerPool();
     final workerImageProvider = delegate == null
         ? WorkerPoolProductVisualFactImageProvider(resolvedPool)
@@ -43,8 +41,7 @@ final class CachingProductVisualFactExtractor
     return CachingProductVisualFactExtractor._(
       delegate:
           delegate ??
-          GeminiProductVisualFactExtractor(
-            model: resolvedModel,
+          EnsembleVisualFactExtractor(
             imageProvider: workerImageProvider,
           ),
       cache: cache ?? FileAiResponseCache(),
@@ -89,17 +86,25 @@ final class CachingProductVisualFactExtractor
   final String promptOrPolicyVersion;
 
   @override
-  Future<ProductVisualFacts> extract(ProductListing product) async {
+  Future<ProductVisualFacts> extract(
+    ProductListing product, {
+    CancellationToken? cancellationToken,
+  }) async {
     try {
-      return await _extract(product);
+      return await _extract(product, cancellationToken: cancellationToken);
     } finally {
       temporaryCache?.clearTemporaryCache();
     }
   }
 
-  Future<ProductVisualFacts> _extract(ProductListing product) async {
+  Future<ProductVisualFacts> _extract(
+    ProductListing product, {
+    CancellationToken? cancellationToken,
+  }) async {
     final selected = ProductVisualFactImageSelector.select(product);
-    if (selected.isEmpty) return delegate.extract(product);
+    if (selected.isEmpty) {
+      return delegate.extract(product, cancellationToken: cancellationToken);
+    }
 
     final List<Uint8List> bytes;
     try {
@@ -109,7 +114,7 @@ final class CachingProductVisualFactExtractor
     } on Object {
       // Caching is an optimization. If local key material cannot be read, the
       // original extractor remains the source of truth and its error wins.
-      return delegate.extract(product);
+      return delegate.extract(product, cancellationToken: cancellationToken);
     }
 
     final key = AiCacheKeyBuilder.build(
@@ -130,13 +135,21 @@ final class CachingProductVisualFactExtractor
     }
     _metric(cacheMisses: 1);
 
+    // Note: a joiner's cancellation token is intentionally not wired into
+    // this shared flight below - only the caller that actually started the
+    // request (and owns `cancellationToken` at that call site) can abort the
+    // underlying HTTP call, so a joiner cancelling its own wait never aborts
+    // work another still-active caller depends on.
     final shared = await singleFlightRegistry.run(key, () async {
       // Another process or an earlier waiter may have populated the file after
       // the first read but before this request won the in-process flight.
       final secondRead = await _read(key, product.id);
       if (secondRead != null) return secondRead;
 
-      final result = await delegate.extract(product);
+      final result = await delegate.extract(
+        product,
+        cancellationToken: cancellationToken,
+      );
       await _write(key, result);
       return result;
     }, onJoin: () => _metric(singleFlightJoins: 1));
@@ -154,7 +167,7 @@ final class CachingProductVisualFactExtractor
   }) {
     AiPipelineMetricsRegistry.instance.record(
       AiPipelineMetricEvent(
-        provider: 'google',
+        provider: 'openrouter',
         model: model,
         stage: AiPipelineStage.visualFacts,
         cacheHits: cacheHits,

@@ -9,7 +9,7 @@ import 'package:ninety_nine_seller_mvp/services/boundary_ai_api.dart';
 import 'package:ninety_nine_seller_mvp/services/fast_local_photo_grouping_service.dart';
 import 'package:ninety_nine_seller_mvp/services/hybrid_boundary_service.dart';
 import 'package:ninety_nine_seller_mvp/services/image_processing/image_worker_pool.dart';
-import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/openrouter_credential_store.dart';
 
 void main() {
   test('boundary image provider prepares JPEG in the worker pool', () async {
@@ -97,7 +97,7 @@ List<PhotoAsset> _photos(int count) => [
     ),
 ];
 
-final class _KeyReader implements OpenAiCredentialReader {
+final class _KeyReader implements OpenRouterCredentialReader {
   const _KeyReader();
 
   @override

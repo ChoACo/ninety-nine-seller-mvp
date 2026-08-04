@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:ninety_nine_seller_mvp/services/image_processing/image_processing_models.dart';
 import 'package:ninety_nine_seller_mvp/services/image_processing/image_worker_pool.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/api_quota_monitor.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/unified_llm_client.dart';
 
 void main() {
   test('default worker count leaves one CPU free and never exceeds four', () {
@@ -163,6 +165,46 @@ void main() {
     expect(prepared.width, 600);
     expect(prepared.height, 250);
     expect(img.decodeJpg(prepared.jpegBytes), isNotNull);
+  });
+
+  test('quota pause holds queued tasks and resume releases them', () async {
+    final fixture = await _fixture(width: 32, height: 32);
+    final monitor = ApiQuotaMonitor();
+    addTearDown(monitor.dispose);
+    final pool = ImageWorkerPool(
+      workerCount: 1,
+      maximumConcurrentDecodes: 1,
+      maximumQueuedTasks: 1,
+      quotaMonitor: monitor,
+    );
+    addTearDown(pool.close);
+
+    monitor.reportRateLimited(
+      LlmRateLimitSnapshot(
+        remainingRequests: 0,
+        resetAt: DateTime.now().add(const Duration(seconds: 30)),
+      ),
+    );
+
+    var completed = false;
+    final processing = pool.process(
+      ImageProcessingTask(
+        filePath: fixture.path,
+        purpose: ImageProcessingPurpose.uiThumbnail,
+      ),
+    );
+    processing.then((_) => completed = true);
+
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(completed, isFalse);
+    expect(pool.queuedTaskCount, 1);
+
+    monitor.resume();
+
+    final prepared = await processing.timeout(const Duration(seconds: 10));
+    expect(completed, isTrue);
+    expect(prepared.width, 32);
+    expect(prepared.height, 32);
   });
 }
 

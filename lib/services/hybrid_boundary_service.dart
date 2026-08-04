@@ -11,7 +11,8 @@ import 'boundary_escalation_policy.dart';
 import 'fast_local_photo_grouping_service.dart';
 import 'image_processing/image_processing_models.dart';
 import 'image_processing/image_worker_pool.dart';
-import 'openai_credential_store.dart';
+import 'openrouter/ensemble_boundary_api.dart';
+import 'openrouter/openrouter_credential_store.dart';
 
 abstract interface class BoundaryImageProvider {
   Future<Uint8List> compressedThumbnail(PhotoAsset photo);
@@ -46,21 +47,21 @@ abstract interface class HybridBoundaryResolver {
 final class HybridBoundaryService implements HybridBoundaryResolver {
   HybridBoundaryService({
     BoundaryAiApi? api,
-    ApiKeyReader? credentialReader,
+    OpenRouterCredentialReader? credentialReader,
     BoundaryImageProvider? imageProvider,
     String? model,
     BoundaryEscalationPolicy? escalationPolicy,
     this.maximumConcurrentRequests =
         HybridBoundaryConfig.maximumConcurrentApiRequests,
-  }) : api = api ?? GeminiBoundaryApi(),
+  }) : api = api ?? OpenRouterBoundaryApi(),
        credentialReader =
-           credentialReader ?? WindowsDpapiGoogleAiCredentialStore(),
+           credentialReader ?? WindowsDpapiOpenRouterCredentialStore(),
        imageProvider = imageProvider ?? LocalBoundaryImageProvider(),
        model = model ?? HybridBoundaryConfig.model,
        escalationPolicy = escalationPolicy ?? BoundaryEscalationPolicy();
 
   final BoundaryAiApi api;
-  final ApiKeyReader credentialReader;
+  final OpenRouterCredentialReader credentialReader;
   final BoundaryImageProvider imageProvider;
   final String model;
   final int maximumConcurrentRequests;
@@ -235,7 +236,7 @@ final class HybridBoundaryService implements HybridBoundaryResolver {
     stopwatch.stop();
     AiPipelineMetricsRegistry.instance.record(
       AiPipelineMetricEvent(
-        provider: 'google',
+        provider: 'openrouter',
         model: model,
         stage: AiPipelineStage.photoBoundary,
         apiRequests: requests,

@@ -47,7 +47,7 @@ void main() {
       expect(sources, isNot(contains('api.openai.com')));
       expect(sources, isNot(contains('HttpClient')));
       expect(sources, isNot(contains('SmartPhotoGrouping')));
-      expect(sources, isNot(contains('OpenAiCredentialStore')));
+      expect(sources, isNot(contains('OpenRouterCredentialStore')));
 
       final overrides = _CountingHttpOverrides();
       HttpOverrides.global = overrides;

@@ -14,12 +14,13 @@ import '../services/boundary_learning_service.dart';
 import '../services/hybrid_boundary_service.dart';
 import '../services/image_processing/image_worker_pool.dart';
 import '../services/local_boundary_refinement_service.dart';
-import '../services/openai_credential_store.dart';
+import '../services/openrouter/openrouter_credential_store.dart';
 import '../services/photo_folder_service.dart';
 import '../services/photo_grouping_correction_service.dart';
 import '../services/photo_grouping_service.dart';
 import '../services/photo_sort_service.dart';
 import '../services/thumbnail_service.dart';
+import '../widgets/api_status_widget.dart';
 import '../widgets/product_photo_group_card.dart';
 
 enum PhotoClassificationStatus {
@@ -32,7 +33,6 @@ enum PhotoClassificationStatus {
   thumbnailWarnings,
   permissionDenied,
   folderMissing,
-  rescanNeeded,
   error,
 }
 
@@ -102,6 +102,10 @@ class _MainScreenState extends State<MainScreen> {
   bool _savingCorrectionLog = false;
   GroupingLearningProfile _learningProfile = builtInPhotoGroupingProfile;
   HybridBoundaryUsage _hybridUsage = const HybridBoundaryUsage();
+  List<PhotoAsset>? _countSortedPhotos;
+  List<ProductPhotoGroup>? _countGroups;
+  List<ProductPhotoGroup>? _countAutomaticGroups;
+  int? _userModifiedBoundaryCountCache;
 
   @override
   void initState() {
@@ -132,7 +136,9 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void dispose() {
     _thumbnailProvider.clear();
-    if (_ownsImageWorkerPool) unawaited(_imageWorkerPool.close());
+    if (_ownsImageWorkerPool) {
+      unawaited(_imageWorkerPool.close().catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -412,6 +418,7 @@ class _MainScreenState extends State<MainScreen> {
           )
           .length;
       _refinementRunning = false;
+      _aiRunning = false;
       _statusDetails = null;
       _status = _thumbnailFailures.isEmpty
           ? PhotoClassificationStatus.complete
@@ -537,14 +544,22 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   int get _userModifiedBoundaryCount {
-    final automatic = _boundaryAnswers(_automaticGroups);
-    final current = _boundaryAnswers(_groups);
-    var count = 0;
-    for (final entry in automatic.entries) {
-      final answer = current[entry.key];
-      if (answer != null && answer != entry.value) count++;
+    if (!identical(_countSortedPhotos, _sortedPhotos) ||
+        !identical(_countGroups, _groups) ||
+        !identical(_countAutomaticGroups, _automaticGroups)) {
+      final automatic = _boundaryAnswers(_automaticGroups);
+      final current = _boundaryAnswers(_groups);
+      var count = 0;
+      for (final entry in automatic.entries) {
+        final answer = current[entry.key];
+        if (answer != null && answer != entry.value) count++;
+      }
+      _countSortedPhotos = _sortedPhotos;
+      _countGroups = _groups;
+      _countAutomaticGroups = _automaticGroups;
+      _userModifiedBoundaryCountCache = count;
     }
-    return count;
+    return _userModifiedBoundaryCountCache ?? 0;
   }
 
   Map<String, bool> _boundaryAnswers(List<ProductPhotoGroup> groups) {
@@ -585,6 +600,8 @@ class _MainScreenState extends State<MainScreen> {
           _buildControlPanel(context),
           const Divider(height: 1),
           Expanded(child: _buildBody(context)),
+          const Divider(height: 1),
+          const ApiStatusWidget(),
         ],
       ),
     );
@@ -757,7 +774,6 @@ class _MainScreenState extends State<MainScreen> {
         );
       case PhotoClassificationStatus.complete:
       case PhotoClassificationStatus.thumbnailWarnings:
-      case PhotoClassificationStatus.rescanNeeded:
         return ListView.builder(
           key: const Key('photo-group-list'),
           padding: const EdgeInsets.all(24),
@@ -905,10 +921,10 @@ class _EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -956,7 +972,6 @@ String _statusLabel(PhotoClassificationStatus status) {
     PhotoClassificationStatus.thumbnailWarnings => '일부 썸네일 실패',
     PhotoClassificationStatus.permissionDenied => '폴더 접근 권한 오류',
     PhotoClassificationStatus.folderMissing => '선택한 폴더가 사라짐',
-    PhotoClassificationStatus.rescanNeeded => '다시 분류 필요',
     PhotoClassificationStatus.error => '폴더 읽기 오류',
   };
 }

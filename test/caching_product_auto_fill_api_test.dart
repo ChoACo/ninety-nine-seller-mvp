@@ -7,9 +7,10 @@ import 'package:ninety_nine_seller_mvp/models/product_visual_facts.dart';
 import 'package:ninety_nine_seller_mvp/services/ai_cache/ai_response_cache.dart';
 import 'package:ninety_nine_seller_mvp/services/caching_product_auto_fill_api.dart';
 import 'package:ninety_nine_seller_mvp/services/product_auto_fill_service.dart';
+import 'package:ninety_nine_seller_mvp/utils/cancellation_token.dart';
 
 void main() {
-  test('same visual facts and mode reuse OpenAI text result', () async {
+  test('same visual facts and mode reuse OpenRouter text result', () async {
     final delegate = _Api();
     final cache = _MemoryCache();
     final api = CachingProductAutoFillApi(delegate: delegate, cache: cache);
@@ -23,7 +24,7 @@ void main() {
     expect(cache.writes, 1);
   });
 
-  test('concurrent misses perform one OpenAI request', () async {
+  test('concurrent misses perform one OpenRouter request', () async {
     final gate = Completer<void>();
     final delegate = _Api(gate: gate);
     final api = CachingProductAutoFillApi(
@@ -56,7 +57,7 @@ void main() {
     expect(cache.writes, 1);
   });
 
-  test('legacy image requests bypass the text-only cache', () async {
+  test('image requests bypass the text-only cache', () async {
     final delegate = _Api();
     final cache = _MemoryCache();
     final api = CachingProductAutoFillApi(delegate: delegate, cache: cache);
@@ -119,6 +120,7 @@ final class _Api implements ProductAutoFillApi {
   Future<ProductAutoFillResult> classify(
     ProductAutoFillRequest request, {
     required String apiKey,
+    CancellationToken? cancellationToken,
   }) async {
     calls++;
     await gate?.future;

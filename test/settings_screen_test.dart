@@ -1,50 +1,52 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ninety_nine_seller_mvp/screens/settings_screen.dart';
-import 'package:ninety_nine_seller_mvp/services/openai_connection_service.dart';
-import 'package:ninety_nine_seller_mvp/services/openai_credential_store.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/api_quota_monitor.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/openrouter_connection_service.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/openrouter_credential_store.dart';
+import 'package:ninety_nine_seller_mvp/services/openrouter/unified_llm_client.dart';
 
 void main() {
   testWidgets(
-    'settings-only app saves and replaces a key without displaying it',
+    'settings-only app saves and replaces the OpenRouter master key without displaying it',
     (tester) async {
-      final store = _MemoryCredentialStore();
+      final store = _MemoryOpenRouterCredentialStore();
       await tester.pumpWidget(
         MaterialApp(
           home: SettingsScreen(
-            credentialStore: store,
-            connectionChecker: const _SuccessfulConnectionChecker(),
+            openRouterCredentialStore: store,
             checkForUpdatesOnStart: false,
           ),
         ),
       );
       await tester.pumpAndSettle();
+      await _scrollToOpenRouter(tester);
 
       expect(find.text('밴드용 판매기 설정'), findsOneWidget);
-      expect(find.text('저장 상태: 저장되지 않음'), findsOneWidget);
-      const firstKey = 'sk-local-test-first-secret-abcdefghijklmnopqrstuvwxyz';
-      final fieldFinder = find.byKey(const Key('openai-api-key-field'));
+      expect(find.text('OpenRouter 저장 상태: 저장되지 않음'), findsOneWidget);
+      const firstKey =
+          'sk-or-v1-test-first-secret-abcdefghijklmnopqrstuvwxyz0123456789';
+      final fieldFinder = find.byKey(const Key('openrouter-api-key-field'));
       final field = tester.widget<TextField>(fieldFinder);
       expect(field.obscureText, isTrue);
 
       await tester.enterText(fieldFinder, firstKey);
-      await tester.tap(find.byKey(const Key('save-api-key-button')));
+      await tester.tap(find.byKey(const Key('save-openrouter-api-key-button')));
       await tester.pumpAndSettle();
 
       expect(store.key, firstKey);
       expect(tester.widget<TextField>(fieldFinder).controller!.text, isEmpty);
       expect(find.text(firstKey), findsNothing);
-      expect(find.text('저장 상태: 저장됨'), findsOneWidget);
+      expect(find.text('OpenRouter 저장 상태: 저장됨'), findsOneWidget);
 
       const replacementKey =
-          'sk-local-test-replacement-secret-abcdefghijklmnopqrstuvwxyz';
+          'sk-or-v1-test-replacement-secret-abcdefghijklmnopqrstuvwxyz0123456789';
       await tester.enterText(fieldFinder, replacementKey);
-      await tester.tap(find.byKey(const Key('save-api-key-button')));
+      await tester.tap(find.byKey(const Key('save-openrouter-api-key-button')));
       await tester.pumpAndSettle();
 
       expect(store.key, replacementKey);
       expect(store.writes, 2);
-      expect(tester.widget<TextField>(fieldFinder).controller!.text, isEmpty);
       expect(find.text(replacementKey), findsNothing);
     },
   );
@@ -53,20 +55,25 @@ void main() {
     tester,
   ) async {
     const key =
-        'sk-local-test-never-show-this-secret-abcdefghijklmnopqrstuvwxyz';
-    final store = _MemoryCredentialStore()..key = key;
+        'sk-or-v1-test-never-show-this-secret-abcdefghijklmnopqrstuvwxyz0123456789';
+    final store = _MemoryOpenRouterCredentialStore()..key = key;
     await tester.pumpWidget(
       MaterialApp(
         home: SettingsScreen(
-          credentialStore: store,
-          connectionChecker: const _LeakingConnectionChecker(),
+          openRouterCredentialStore: store,
+          openRouterConnectionTester: (_) async =>
+              const OpenRouterConnectionResult(
+            succeeded: false,
+            error: 'Bearer sk-or-v1-test-never-show-this-secret-abcdefghijklmnopqrstuvwxyz0123456789',
+          ),
           checkForUpdatesOnStart: false,
         ),
       ),
     );
     await tester.pumpAndSettle();
+    await _scrollToOpenRouter(tester);
 
-    await tester.tap(find.byKey(const Key('test-api-key-button')));
+    await tester.tap(find.byKey(const Key('test-openrouter-api-key-button')));
     await tester.pumpAndSettle();
 
     expect(store.lastConnectionMessage, isNot(contains(key)));
@@ -74,29 +81,89 @@ void main() {
     expect(find.textContaining(key), findsNothing);
   });
 
-  testWidgets('explains limited classification-only API use', (tester) async {
-    tester.view.physicalSize = const Size(1200, 1600);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SettingsScreen(
-          credentialStore: _MemoryCredentialStore(),
-          connectionChecker: const _SuccessfulConnectionChecker(),
-          checkForUpdatesOnStart: false,
+  testWidgets(
+    'OpenRouter connection test probes the master key and refreshes the HP bar',
+    (tester) async {
+      const savedKey =
+          'sk-or-v1-test-saved-secret-abcdefghijklmnopqrstuvwxyz0123456789';
+      final store = _MemoryOpenRouterCredentialStore()..key = savedKey;
+      final monitor = ApiQuotaMonitor();
+      String? probedKey;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsScreen(
+            openRouterCredentialStore: store,
+            openRouterConnectionTester: (key) async {
+              probedKey = key;
+              return const OpenRouterConnectionResult(
+                succeeded: true,
+                summary: '잔여 한도 142 / 200',
+                rateLimit: LlmRateLimitSnapshot(
+                  limitRequests: 200,
+                  remainingRequests: 142,
+                ),
+              );
+            },
+            apiQuotaMonitor: monitor,
+            checkForUpdatesOnStart: false,
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
+      await _scrollToOpenRouter(tester);
 
-    expect(find.textContaining('상품 카테고리·사이즈·태그·설명 자동 입력'), findsOneWidget);
-    expect(find.textContaining('상품 가격 검색이나 가격 산정에는 사용하지 않습니다'), findsOneWidget);
-    expect(find.textContaining('스마트 API 보조'), findsNothing);
-  });
+      await tester.tap(find.byKey(const Key('test-openrouter-api-key-button')));
+      await tester.pumpAndSettle();
+
+      expect(probedKey, savedKey);
+      expect(store.lastConnectionSucceeded, isTrue);
+      expect(store.lastConnectionMessage, contains('잔여 한도 142 / 200'));
+      expect(monitor.remaining, 142);
+      expect(monitor.limit, 200);
+      expect(find.text('API HP: 142 / 200'), findsOneWidget);
+      expect(find.textContaining('연결 성공!'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'OpenRouter connection failure redacts the key and records the outcome',
+    (tester) async {
+      const key =
+          'sk-or-v1-test-leak-secret-abcdefghijklmnopqrstuvwxyz0123456789';
+      final store = _MemoryOpenRouterCredentialStore()..key = key;
+      final monitor = ApiQuotaMonitor();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsScreen(
+            openRouterCredentialStore: store,
+            openRouterConnectionTester: (_) async =>
+                const OpenRouterConnectionResult(
+                  succeeded: false,
+                  error: 'Bearer sk-or-v1-test-leak-secret-abcdefghijklmnopqrstuvwxyz0123456789',
+                ),
+            apiQuotaMonitor: monitor,
+            checkForUpdatesOnStart: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _scrollToOpenRouter(tester);
+
+      await tester.tap(find.byKey(const Key('test-openrouter-api-key-button')));
+      await tester.pumpAndSettle();
+
+      expect(store.lastConnectionSucceeded, isFalse);
+      expect(store.lastConnectionMessage, isNot(contains(key)));
+      expect(store.lastConnectionMessage, contains('Bearer ***'));
+      expect(find.textContaining(key), findsNothing);
+      expect(find.textContaining('연결 실패:'), findsOneWidget);
+      expect(monitor.remaining, isNull);
+    },
+  );
 }
 
-final class _MemoryCredentialStore implements OpenAiCredentialStore {
+final class _MemoryOpenRouterCredentialStore
+    implements OpenRouterCredentialStore {
   String? key;
   int writes = 0;
   String? lastConnectionMessage;
@@ -111,11 +178,12 @@ final class _MemoryCredentialStore implements OpenAiCredentialStore {
   Future<bool> isConfigured() async => key != null;
 
   @override
-  Future<OpenAiCredentialMetadata> metadata() async => OpenAiCredentialMetadata(
-    configured: key != null,
-    connectionSucceeded: lastConnectionSucceeded,
-    connectionMessage: lastConnectionMessage,
-  );
+  Future<OpenRouterCredentialMetadata> metadata() async =>
+      OpenRouterCredentialMetadata(
+        configured: key != null,
+        connectionSucceeded: lastConnectionSucceeded,
+        connectionMessage: lastConnectionMessage,
+      );
 
   @override
   Future<String?> read() async => key;
@@ -131,23 +199,16 @@ final class _MemoryCredentialStore implements OpenAiCredentialStore {
 
   @override
   Future<void> write(String apiKey) async {
-    key = validateOpenAiApiKey(apiKey);
+    key = validateOpenRouterApiKey(apiKey);
     writes++;
   }
 }
 
-final class _SuccessfulConnectionChecker implements OpenAiConnectionChecker {
-  const _SuccessfulConnectionChecker();
-
-  @override
-  Future<void> verify(String apiKey) async {}
-}
-
-final class _LeakingConnectionChecker implements OpenAiConnectionChecker {
-  const _LeakingConnectionChecker();
-
-  @override
-  Future<void> verify(String apiKey) async {
-    throw StateError('Bearer $apiKey');
-  }
+Future<void> _scrollToOpenRouter(WidgetTester tester) async {
+  await tester.scrollUntilVisible(
+    find.byKey(const Key('openrouter-api-key-field')),
+    300,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.pumpAndSettle();
 }

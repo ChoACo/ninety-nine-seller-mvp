@@ -131,7 +131,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('밴드용 판매기 설정'), findsOneWidget);
-      expect(find.text('OpenAI API 키'), findsOneWidget);
+      expect(find.text('통합 AI 설정 (OpenRouter)'), findsOneWidget);
       expect(find.text('메인 화면'), findsNothing);
     },
   );

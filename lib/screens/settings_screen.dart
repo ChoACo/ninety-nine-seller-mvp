@@ -5,32 +5,28 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../config/app_config.dart';
-import '../config/hybrid_boundary_config.dart';
-import '../config/product_visual_fact_config.dart';
-import '../config/product_auto_fill_config.dart';
-import '../config/ai_model_policy.dart';
+import '../config/openrouter_ai_config.dart';
 import '../models/ai_pipeline_metrics.dart';
 import '../services/app_update_service.dart';
-import '../services/google_ai_connection_service.dart';
-import '../services/openai_connection_service.dart';
-import '../services/openai_credential_store.dart';
+import '../services/openrouter/api_quota_monitor.dart';
+import '../services/openrouter/openrouter_connection_service.dart';
+import '../services/openrouter/openrouter_credential_store.dart';
+import '../widgets/api_status_widget.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
-    this.credentialStore,
-    this.connectionChecker,
-    this.googleCredentialStore,
-    this.googleConnectionChecker,
+    this.openRouterCredentialStore,
+    this.openRouterConnectionTester,
+    this.apiQuotaMonitor,
     this.updateService,
     this.exitForUpdate,
     this.checkForUpdatesOnStart = true,
   });
 
-  final OpenAiCredentialStore? credentialStore;
-  final OpenAiConnectionChecker? connectionChecker;
-  final GoogleAiCredentialStore? googleCredentialStore;
-  final GoogleAiConnectionChecker? googleConnectionChecker;
+  final OpenRouterCredentialStore? openRouterCredentialStore;
+  final OpenRouterConnectionTester? openRouterConnectionTester;
+  final ApiQuotaMonitor? apiQuotaMonitor;
   final AppUpdateService? updateService;
   final VoidCallback? exitForUpdate;
   final bool checkForUpdatesOnStart;
@@ -40,15 +36,11 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final TextEditingController _apiKeyController = TextEditingController();
-  final TextEditingController _googleApiKeyController = TextEditingController();
-  late final OpenAiCredentialStore _credentialStore;
-  late final OpenAiConnectionChecker _connectionChecker;
-  late final GoogleAiCredentialStore _googleCredentialStore;
-  late final GoogleAiConnectionChecker _googleConnectionChecker;
+  final TextEditingController _openRouterKeyController = TextEditingController();
+  late final OpenRouterCredentialStore _openRouterCredentialStore;
+  late final OpenRouterConnectionTester _openRouterConnectionTester;
   late final AppUpdateService _updateService;
-  late Future<OpenAiCredentialMetadata> _credentialMetadata;
-  late Future<GoogleAiCredentialMetadata> _googleCredentialMetadata;
+  late Future<OpenRouterCredentialMetadata> _openRouterCredentialMetadata;
   AppUpdateManifest? _availableUpdate;
   String _updateStatus = '업데이트를 확인하지 않았습니다.';
   bool _credentialBusy = false;
@@ -57,16 +49,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _credentialStore =
-        widget.credentialStore ?? WindowsDpapiOpenAiCredentialStore();
-    _connectionChecker = widget.connectionChecker ?? OpenAiConnectionService();
-    _googleCredentialStore =
-        widget.googleCredentialStore ?? WindowsDpapiGoogleAiCredentialStore();
-    _googleConnectionChecker =
-        widget.googleConnectionChecker ?? GoogleAiConnectionService();
+    _openRouterCredentialStore =
+        widget.openRouterCredentialStore ??
+        WindowsDpapiOpenRouterCredentialStore();
+    _openRouterConnectionTester =
+        widget.openRouterConnectionTester ?? defaultOpenRouterConnectionTester();
     _updateService = widget.updateService ?? AppConfig.createUpdateService();
-    _credentialMetadata = _credentialStore.metadata();
-    _googleCredentialMetadata = _googleCredentialStore.metadata();
+    _openRouterCredentialMetadata = _openRouterCredentialStore.metadata();
     if (widget.checkForUpdatesOnStart) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _checkForUpdate(automatic: true);
@@ -76,8 +65,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    _apiKeyController.dispose();
-    _googleApiKeyController.dispose();
+    _openRouterKeyController.dispose();
     super.dispose();
   }
 
@@ -91,33 +79,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _reloadCredentialMetadata() {
     if (!mounted) return;
     setState(() {
-      _credentialMetadata = _credentialStore.metadata();
-      _googleCredentialMetadata = _googleCredentialStore.metadata();
+      _openRouterCredentialMetadata = _openRouterCredentialStore.metadata();
     });
   }
 
-  Future<void> _saveGoogleCredential() async {
+  Future<void> _saveOpenRouterCredential() async {
     if (_credentialBusy) return;
     setState(() => _credentialBusy = true);
     try {
-      await _googleCredentialStore.write(_googleApiKeyController.text);
-      _googleApiKeyController.clear();
+      await _openRouterCredentialStore.write(_openRouterKeyController.text);
+      _openRouterKeyController.clear();
       _reloadCredentialMetadata();
-      _showMessage('Google AI API 키를 Windows 보안 저장소에 저장했습니다.');
-    } on OpenAiCredentialException catch (error) {
+      _showMessage('OpenRouter 마스터 키를 Windows 보안 저장소에 저장했습니다.');
+    } on OpenRouterCredentialException catch (error) {
       _showMessage(error.message);
     } finally {
       if (mounted) setState(() => _credentialBusy = false);
     }
   }
 
-  Future<void> _deleteGoogleCredential() async {
+  Future<void> _deleteOpenRouterCredential() async {
     if (_credentialBusy) return;
     final confirmed =
         await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: const Text('Google AI API 키 삭제'),
+            title: const Text('OpenRouter 마스터 키 삭제'),
             content: const Text('이 Windows 사용자 계정에 저장된 키를 삭제할까요?'),
             actions: [
               TextButton(
@@ -135,134 +122,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!confirmed || !mounted) return;
     setState(() => _credentialBusy = true);
     try {
-      await _googleCredentialStore.delete();
-      _googleApiKeyController.clear();
+      await _openRouterCredentialStore.delete();
+      _openRouterKeyController.clear();
       _reloadCredentialMetadata();
-      _showMessage('저장된 Google AI API 키를 삭제했습니다.');
-    } on OpenAiCredentialException catch (error) {
+      _showMessage('저장된 OpenRouter 마스터 키를 삭제했습니다.');
+    } on OpenRouterCredentialException catch (error) {
       _showMessage(error.message);
     } finally {
       if (mounted) setState(() => _credentialBusy = false);
     }
   }
 
-  Future<void> _testGoogleConnection() async {
+  Future<void> _testOpenRouterConnection() async {
     if (_credentialBusy) return;
     setState(() => _credentialBusy = true);
     try {
-      final key = await _googleCredentialStore.read();
-      if (key == null)
-        throw const GoogleAiConnectionException('저장된 Google AI API 키가 없습니다.');
-      final checker = _googleConnectionChecker;
-      final String summary;
-      if (checker is GoogleAiModelAvailabilityChecker) {
-        summary =
-            (await (checker as GoogleAiModelAvailabilityChecker).inspectModels(
-              key,
-            )).summary();
+      final typed = _openRouterKeyController.text.trim();
+      final String key;
+      if (typed.isNotEmpty) {
+        key = validateOpenRouterApiKey(typed);
       } else {
-        await checker.verify(key);
-        summary = 'Google AI 연결 성공';
+        final saved = await _openRouterCredentialStore.read();
+        if (saved == null || saved.trim().isEmpty) {
+          throw const OpenRouterCredentialException('저장된 OpenRouter 키가 없습니다.');
+        }
+        key = saved;
       }
-      await _googleCredentialStore.recordConnectionResult(
-        succeeded: true,
-        message: summary,
-      );
-      _showMessage('Google AI 모델 확인 완료: $summary');
-    } catch (error) {
-      final safeMessage = redactSensitiveText(error);
-      await _googleCredentialStore.recordConnectionResult(
-        succeeded: false,
-        message: safeMessage,
-      );
-      _showMessage('Google AI 연결 확인 실패: $safeMessage');
-    } finally {
-      _reloadCredentialMetadata();
-      if (mounted) setState(() => _credentialBusy = false);
-    }
-  }
-
-  Future<void> _saveCredential() async {
-    if (_credentialBusy) return;
-    setState(() => _credentialBusy = true);
-    try {
-      await _credentialStore.write(_apiKeyController.text);
-      _apiKeyController.clear();
-      _reloadCredentialMetadata();
-      _showMessage('OpenAI API 키를 Windows 보안 저장소에 저장했습니다.');
-    } on OpenAiCredentialException catch (error) {
-      _showMessage(error.message);
-    } finally {
-      if (mounted) setState(() => _credentialBusy = false);
-    }
-  }
-
-  Future<void> _deleteCredential() async {
-    if (_credentialBusy) return;
-    final confirmed =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('OpenAI API 키 삭제'),
-            content: const Text('이 Windows 사용자 계정에 저장된 키를 삭제할까요?'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('취소'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('삭제'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-    if (!confirmed || !mounted) return;
-    setState(() => _credentialBusy = true);
-    try {
-      await _credentialStore.delete();
-      _apiKeyController.clear();
-      _reloadCredentialMetadata();
-      _showMessage('저장된 OpenAI API 키를 삭제했습니다.');
-    } on OpenAiCredentialException catch (error) {
-      _showMessage(error.message);
-    } finally {
-      if (mounted) setState(() => _credentialBusy = false);
-    }
-  }
-
-  Future<void> _testConnection() async {
-    if (_credentialBusy) return;
-    setState(() => _credentialBusy = true);
-    try {
-      final key = await _credentialStore.read();
-      if (key == null) {
-        throw const OpenAiConnectionException('저장된 OpenAI API 키가 없습니다.');
+      final result = await _openRouterConnectionTester(key);
+      final monitor = widget.apiQuotaMonitor ?? ApiQuotaMonitor.instance;
+      if (result.succeeded || result.rateLimit.limitRequests != null) {
+        monitor.update(result.rateLimit);
       }
-      final checker = _connectionChecker;
-      final String summary;
-      if (checker is OpenAiModelAvailabilityChecker) {
-        summary =
-            (await (checker as OpenAiModelAvailabilityChecker).inspectModels(
-              key,
-            )).summary();
+      await _openRouterCredentialStore.recordConnectionResult(
+        succeeded: result.succeeded,
+        message: result.summary ?? result.error ?? 'OpenRouter 연결 확인',
+      );
+      _reloadCredentialMetadata();
+      if (result.succeeded) {
+        _showMessage(
+          '연결 성공! ${result.summary ?? '잔여 한도 확인 불가'}',
+        );
       } else {
-        await checker.verify(key);
-        summary = 'OpenAI API 연결 성공';
+        _showMessage('연결 실패: ${result.error ?? '알 수 없는 오류'}');
       }
-      await _credentialStore.recordConnectionResult(
-        succeeded: true,
-        message: summary,
-      );
-      _showMessage('OpenAI 모델 확인 완료: $summary');
-    } catch (error) {
-      final safeMessage = redactSensitiveText(error);
-      await _credentialStore.recordConnectionResult(
-        succeeded: false,
-        message: safeMessage,
-      );
-      _showMessage('OpenAI 연결 확인 실패: $safeMessage');
+    } on OpenRouterCredentialException catch (error) {
+      _showMessage(error.message);
     } finally {
       _reloadCredentialMetadata();
       if (mounted) setState(() => _credentialBusy = false);
@@ -351,9 +255,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               _buildAppHeader(context),
               const SizedBox(height: 20),
-              _buildCredentialCard(context),
-              const SizedBox(height: 16),
-              _buildGoogleCredentialCard(context),
+              _buildOpenRouterCredentialCard(context),
               const SizedBox(height: 16),
               _buildAiMetricsCard(context),
               const SizedBox(height: 16),
@@ -393,84 +295,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildCredentialCard(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('OpenAI API 키', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            Text(
-              'Gemini가 추출한 텍스트 팩트를 바탕으로 상품 카테고리·사이즈·태그·설명 자동 입력을 구조화·카피라이팅하는 데만 사용합니다. '
-              '사진 바이트는 OpenAI로 보내지 않으며 상품 가격 검색이나 가격 산정에는 사용하지 않습니다.\n'
-              '상품 자동 입력 모델: ${ProductAutoFillConfig.model} '
-              '(${AiModelPolicy.statusLabel(ProductAutoFillConfig.model)})',
-            ),
-            const SizedBox(height: 8),
-            FutureBuilder<OpenAiCredentialMetadata>(
-              future: _credentialMetadata,
-              builder: (context, snapshot) {
-                final metadata = snapshot.data;
-                final configured = metadata?.configured == true;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(configured ? '저장 상태: 저장됨' : '저장 상태: 저장되지 않음'),
-                    if (metadata?.connectionMessage != null)
-                      Text('최근 연결 확인: ${metadata!.connectionMessage}'),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('openai-api-key-field'),
-                      controller: _apiKeyController,
-                      obscureText: true,
-                      enableSuggestions: false,
-                      autocorrect: false,
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                        labelText: '새 API 키',
-                        helperText: '기존 키는 표시되지 않으며 저장 시 새 키로 교체됩니다.',
-                      ),
-                      onSubmitted: (_) => _saveCredential(),
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton(
-                          key: const Key('save-api-key-button'),
-                          onPressed: _credentialBusy ? null : _saveCredential,
-                          child: Text(configured ? '키 교체' : '키 저장'),
-                        ),
-                        OutlinedButton(
-                          key: const Key('test-api-key-button'),
-                          onPressed: _credentialBusy || !configured
-                              ? null
-                              : _testConnection,
-                          child: const Text('최소 연결 시험'),
-                        ),
-                        TextButton(
-                          key: const Key('delete-api-key-button'),
-                          onPressed: _credentialBusy || !configured
-                              ? null
-                              : _deleteCredential,
-                          child: const Text('저장된 키 삭제'),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildGoogleCredentialCard(BuildContext context) {
+  Widget _buildOpenRouterCredentialCard(BuildContext context) {
+    final quotaMonitor = widget.apiQuotaMonitor ?? ApiQuotaMonitor.instance;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -478,19 +304,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Google AI API 키',
+              '통합 AI 설정 (OpenRouter)',
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
             Text(
-              '사진 경계 판정과 상품 시각 팩트 추출에만 사용합니다.\n'
-              '경계: ${HybridBoundaryConfig.model} (${AiModelPolicy.statusLabel(HybridBoundaryConfig.model)})\n'
-              '시각 팩트: ${ProductVisualFactConfig.model} (${AiModelPolicy.statusLabel(ProductVisualFactConfig.model)})\n'
-              'Gemini는 사진을 처리하고 OpenAI에는 검증된 결과 텍스트만 전달합니다.',
+              '하나의 마스터 키로 경계 판정, 상품 시각 팩트, 상품 자동 입력까지 '
+              '전 단계를 처리합니다. 키는 Windows DPAPI로 암호화되어 저장되며 '
+              'OpenRouter의 무료 모델에만 연결합니다.\n'
+              '경계: ${OpenRouterAiConfig.boundaryModel}\n'
+              '시각 팩트: ${OpenRouterAiConfig.visualFactModels.join(', ')}\n'
+              '상품 입력: ${OpenRouterAiConfig.copywritingModel}',
             ),
             const SizedBox(height: 8),
-            FutureBuilder<GoogleAiCredentialMetadata>(
-              future: _googleCredentialMetadata,
+            FutureBuilder<OpenRouterCredentialMetadata>(
+              future: _openRouterCredentialMetadata,
               builder: (context, snapshot) {
                 final metadata = snapshot.data;
                 final configured = metadata?.configured == true;
@@ -499,24 +327,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     Text(
                       configured
-                          ? 'Google AI 저장 상태: 저장됨'
-                          : 'Google AI 저장 상태: 저장되지 않음',
+                          ? 'OpenRouter 저장 상태: 저장됨'
+                          : 'OpenRouter 저장 상태: 저장되지 않음',
                     ),
                     if (metadata?.connectionMessage != null)
                       Text('최근 연결 확인: ${metadata!.connectionMessage}'),
                     const SizedBox(height: 12),
                     TextField(
-                      key: const Key('google-ai-api-key-field'),
-                      controller: _googleApiKeyController,
+                      key: const Key('openrouter-api-key-field'),
+                      controller: _openRouterKeyController,
                       obscureText: true,
                       enableSuggestions: false,
                       autocorrect: false,
                       decoration: const InputDecoration(
                         border: OutlineInputBorder(),
-                        labelText: '새 Google AI API 키',
+                        labelText: '새 OpenRouter 마스터 키',
                         helperText: '기존 키는 표시되지 않으며 저장 시 새 키로 교체됩니다.',
                       ),
-                      onSubmitted: (_) => _saveGoogleCredential(),
+                      onSubmitted: (_) => _saveOpenRouterCredential(),
                     ),
                     const SizedBox(height: 12),
                     Wrap(
@@ -524,28 +352,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       runSpacing: 8,
                       children: [
                         FilledButton(
-                          key: const Key('save-google-ai-api-key-button'),
+                          key: const Key('save-openrouter-api-key-button'),
                           onPressed: _credentialBusy
                               ? null
-                              : _saveGoogleCredential,
+                              : _saveOpenRouterCredential,
                           child: Text(configured ? '키 교체' : '키 저장'),
                         ),
                         OutlinedButton(
-                          key: const Key('test-google-ai-api-key-button'),
-                          onPressed: _credentialBusy || !configured
+                          key: const Key('test-openrouter-api-key-button'),
+                          onPressed: _credentialBusy
                               ? null
-                              : _testGoogleConnection,
-                          child: const Text('Gemini 최소 연결 시험'),
+                              : _testOpenRouterConnection,
+                          child: const Text('연결 테스트 및 잔여 한도 확인'),
                         ),
                         TextButton(
-                          key: const Key('delete-google-ai-api-key-button'),
+                          key: const Key('delete-openrouter-api-key-button'),
                           onPressed: _credentialBusy || !configured
                               ? null
-                              : _deleteGoogleCredential,
+                              : _deleteOpenRouterCredential,
                           child: const Text('저장된 키 삭제'),
                         ),
                       ],
                     ),
+                    const SizedBox(height: 12),
+                    ApiStatusWidget(quotaMonitor: quotaMonitor),
                   ],
                 );
               },

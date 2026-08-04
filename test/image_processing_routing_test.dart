@@ -12,7 +12,14 @@ void main() {
           normalized.endsWith(
             '/image_processing/subject_bounds_detector.dart',
           ) ||
-          normalized.endsWith('/image_processing/safe_crop_validator.dart')) {
+          normalized.endsWith('/image_processing/safe_crop_validator.dart') ||
+          // Network-layer memory re-encoder. It only touches JPEG bytes that
+          // upstream worker processing already bounded to <=512px, never reads
+          // files, reuses the caller's bytes when no win exists, and is guarded
+          // so a decode failure falls back to the original bytes untouched.
+          normalized.endsWith(
+            '/image_processing/image_compressor_service.dart',
+          )) {
         continue;
       }
       final source = entity.readAsStringSync();

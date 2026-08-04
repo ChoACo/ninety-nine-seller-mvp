@@ -10,7 +10,7 @@ import '../models/product_auto_fill.dart';
 import '../models/product_analysis_workspace.dart';
 import '../models/product_listing.dart';
 import '../models/product_recognition_learning.dart';
-import '../services/openai_credential_store.dart';
+import '../services/openrouter/openrouter_credential_store.dart';
 import '../services/caching_product_visual_fact_extractor.dart';
 import '../services/caching_product_auto_fill_api.dart';
 import '../services/image_processing/image_worker_pool.dart';
@@ -18,6 +18,8 @@ import '../services/product_auto_fill_service.dart';
 import '../services/product_description_composer.dart';
 import '../services/product_recognition_learning_service.dart';
 import '../services/product_tag_generator.dart';
+import '../utils/cancellation_token.dart';
+import '../widgets/api_status_widget.dart';
 
 class ProductAnalysisScreen extends StatefulWidget {
   const ProductAnalysisScreen({
@@ -53,11 +55,19 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
   late final bool _ownsImageWorkerPool;
   bool _batchAutoFillRunning = false;
   bool _learningReviewRunning = false;
+  // Tracks every in-flight auto-fill's cancellation token so leaving this
+  // screen can abort the real background AI/HTTP work, not just stop
+  // waiting on it.
+  final Set<CancellationToken> _activeAutoFillCancellations =
+      <CancellationToken>{};
 
   @override
   void initState() {
     super.initState();
     _categories = widget.categoryRepository.load();
+    unawaited(
+      _categories.catchError((Object _) => const <BunjangClothingCategory>[]),
+    );
     _ownsImageWorkerPool = widget.imageWorkerPool == null;
     _imageWorkerPool = widget.imageWorkerPool ?? ImageWorkerPool();
     _autoFillAnalyzer =
@@ -80,6 +90,13 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
 
   @override
   void dispose() {
+    // Leaving this screen must not leave AI analyses or HTTP requests
+    // running unattended in the background: cancel every outstanding
+    // auto-fill so its underlying network call aborts immediately.
+    for (final token in _activeAutoFillCancellations) {
+      token.cancel();
+    }
+    _activeAutoFillCancellations.clear();
     if (_ownsImageWorkerPool) unawaited(_imageWorkerPool.close());
     super.dispose();
   }
@@ -99,59 +116,67 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
           const SizedBox(width: 12),
         ],
       ),
-      body: FutureBuilder<List<BunjangClothingCategory>>(
-        future: _categories,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return _AnalysisEmptyState(
-              icon: Icons.error_outline,
-              title: '카테고리 정보를 읽지 못했습니다',
-              message: '${snapshot.error}',
-            );
-          }
-          if (!snapshot.hasData) {
-            return const _AnalysisEmptyState(
-              icon: Icons.hourglass_empty,
-              title: '카테고리 정보를 준비하고 있습니다',
-              message: '잠시만 기다려 주세요.',
-            );
-          }
-          return AnimatedBuilder(
-            animation: widget.workspace,
-            builder: (context, _) {
-              final items = widget.workspace.items;
-              if (items.isEmpty) {
-                return const _AnalysisEmptyState(
-                  icon: Icons.inventory_2_outlined,
-                  title: '확인할 상품이 없습니다',
-                  message: '메인 화면에서 사진 폴더를 선택하고 자동 분류를 완료해 주세요.',
+      body: Column(
+        children: [
+          Expanded(
+            child: FutureBuilder<List<BunjangClothingCategory>>(
+              future: _categories,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return _AnalysisEmptyState(
+                    icon: Icons.error_outline,
+                    title: '카테고리 정보를 읽지 못했습니다',
+                    message: '${snapshot.error}',
+                  );
+                }
+                if (!snapshot.hasData) {
+                  return const _AnalysisEmptyState(
+                    icon: Icons.hourglass_empty,
+                    title: '카테고리 정보를 준비하고 있습니다',
+                    message: '잠시만 기다려 주세요.',
+                  );
+                }
+                return AnimatedBuilder(
+                  animation: widget.workspace,
+                  builder: (context, _) {
+                    final items = widget.workspace.items;
+                    if (items.isEmpty) {
+                      return const _AnalysisEmptyState(
+                        icon: Icons.inventory_2_outlined,
+                        title: '확인할 상품이 없습니다',
+                        message: '메인 화면에서 사진 폴더를 선택하고 자동 분류를 완료해 주세요.',
+                      );
+                    }
+                    return Column(
+                      children: [
+                        _buildSummary(context, items, snapshot.data!),
+                        const Divider(height: 1),
+                        Expanded(
+                          child: ListView.builder(
+                            key: const Key('product-analysis-list'),
+                            padding: const EdgeInsets.all(24),
+                            itemCount: items.length,
+                            itemBuilder: (context, index) {
+                              final item = items[index];
+                              return _ProductAnalysisCard(
+                                item: item,
+                                onEdit: () => _editItem(item, snapshot.data!),
+                                onAutoFill: () =>
+                                    _autoFillOne(item, snapshot.data!),
+                                onDelete: () => _deleteItem(item),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 );
-              }
-              return Column(
-                children: [
-                  _buildSummary(context, items, snapshot.data!),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: ListView.builder(
-                      key: const Key('product-analysis-list'),
-                      padding: const EdgeInsets.all(24),
-                      itemCount: items.length,
-                      itemBuilder: (context, index) {
-                        final item = items[index];
-                        return _ProductAnalysisCard(
-                          item: item,
-                          onEdit: () => _editItem(item, snapshot.data!),
-                          onAutoFill: () => _autoFillOne(item, snapshot.data!),
-                          onDelete: () => _deleteItem(item),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              );
-            },
-          );
-        },
+              },
+            ),
+          ),
+          const ApiStatusWidget(),
+        ],
       ),
     );
   }
@@ -255,311 +280,13 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     ProductListing item,
     List<BunjangClothingCategory> categories,
   ) async {
-    final nameController = TextEditingController(text: item.productName);
-    final sizeController = TextEditingController(text: item.size);
-    final userContextController = TextEditingController(text: item.userContext);
-    final descriptionController = TextEditingController(text: item.description);
-    final priceController = TextEditingController(
-      text: item.priceKrw.toString(),
-    );
-    final tagsController = TextEditingController(text: item.tags);
-    var selectedCategory = item.categoryId == null
-        ? null
-        : categories.cast<BunjangClothingCategory?>().firstWhere(
-            (category) => category?.categoryId == item.categoryId,
-            orElse: () => null,
-          );
-    var condition = item.condition;
-    String? validationMessage;
-
     final updated = await showDialog<ProductListing>(
       context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: Text('상품 ${item.displayOrder} 수정'),
-              content: SizedBox(
-                width: 680,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextField(
-                        key: const Key('product-name-field'),
-                        controller: nameController,
-                        maxLength: 40,
-                        decoration: const InputDecoration(
-                          labelText: '상품명',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        key: const Key('product-category-field'),
-                        initialValue: selectedCategory?.categoryId,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: '카테고리',
-                          border: OutlineInputBorder(),
-                        ),
-                        items: [
-                          for (final category in categories)
-                            DropdownMenuItem(
-                              value: category.categoryId,
-                              child: Text(
-                                '${category.displayPath} · ${category.categoryId}',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: (categoryId) {
-                          final selected = categories.firstWhere(
-                            (category) => category.categoryId == categoryId,
-                          );
-                          setDialogState(() {
-                            selectedCategory = selected;
-                            priceController.text = widget.workspace
-                                .suggestedPriceFor(
-                                  selected,
-                                  productType: item.detectedProductType,
-                                )
-                                .toString();
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              key: const Key('product-size-field'),
-                              controller: sizeController,
-                              decoration: const InputDecoration(
-                                labelText: '사이즈',
-                                helperText: '예: Free, M, XL, 28 · 미확정이면 비워두기',
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: DropdownButtonFormField<int>(
-                              key: const Key('product-condition-field'),
-                              initialValue: condition,
-                              decoration: const InputDecoration(
-                                labelText: '상품 상태',
-                                border: OutlineInputBorder(),
-                              ),
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 1,
-                                  child: Text('1 새 상품'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 2,
-                                  child: Text('2 사용감 없음'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 3,
-                                  child: Text('3 사용감 적음'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 4,
-                                  child: Text('4 사용감 많음'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 5,
-                                  child: Text('5 고장/파손'),
-                                ),
-                              ],
-                              onChanged: (value) {
-                                if (value != null) {
-                                  setDialogState(() => condition = value);
-                                }
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              key: const Key('product-price-field'),
-                              controller: priceController,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              decoration: const InputDecoration(
-                                labelText: '판매 가격',
-                                suffixText: '원',
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        key: const Key('product-user-context-field'),
-                        controller: userContextController,
-                        minLines: 2,
-                        maxLines: 4,
-                        maxLength: 500,
-                        decoration: const InputDecoration(
-                          labelText: '상품 추가 정보',
-                          helperText: '브랜드, 성별, 라벨 정보처럼 사진을 보완할 사실만 입력',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        key: const Key('product-description-field'),
-                        controller: descriptionController,
-                        minLines: 3,
-                        maxLines: 6,
-                        maxLength: 2000,
-                        decoration: const InputDecoration(
-                          labelText: '상품 설명',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        key: const Key('product-tags-field'),
-                        controller: tagsController,
-                        decoration: const InputDecoration(
-                          labelText: '태그',
-                          helperText: '최대 5개, 띄어쓰기로 구분',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      if (validationMessage != null) ...[
-                        const SizedBox(height: 12),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            validationMessage!,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('취소'),
-                ),
-                FilledButton(
-                  key: const Key('save-product-edit-button'),
-                  onPressed: () {
-                    final category = selectedCategory;
-                    final price = int.tryParse(priceController.text);
-                    if (category == null) {
-                      setDialogState(
-                        () => validationMessage = '카테고리를 선택해 주세요.',
-                      );
-                      return;
-                    }
-                    if (price == null) {
-                      setDialogState(
-                        () => validationMessage = '올바른 가격을 입력해 주세요.',
-                      );
-                      return;
-                    }
-                    final editedProductName = nameController.text.trim();
-                    final editedDescription = descriptionController.text.trim();
-                    final editedSize = sizeController.text.trim();
-                    final editedTags = tagsController.text.trim();
-                    final productNameWasEdited =
-                        editedProductName != item.productName;
-                    final descriptionWasEdited =
-                        editedDescription != item.description;
-                    final sizeWasEdited = editedSize != item.size;
-                    final tagsWereEdited = editedTags != item.tags;
-                    final synchronizedProductName =
-                        !productNameWasEdited && sizeWasEdited
-                        ? ProductDescriptionComposer.replaceTitleSize(
-                            editedProductName,
-                            previousSize: item.size,
-                            newSize: editedSize,
-                          )
-                        : editedProductName;
-                    var synchronizedDescription = descriptionWasEdited
-                        ? editedDescription
-                        : ProductDescriptionComposer.replacePrice(
-                            item.description,
-                            price,
-                          );
-                    if (!descriptionWasEdited && sizeWasEdited) {
-                      synchronizedDescription =
-                          ProductDescriptionComposer.replaceSize(
-                            synchronizedDescription,
-                            previousSize: item.size,
-                            newSize: editedSize,
-                          );
-                    }
-                    final synchronizedTags =
-                        !tagsWereEdited &&
-                            sizeWasEdited &&
-                            !item.manuallyEditedFields.contains(
-                              ProductListingField.tags,
-                            )
-                        ? ProductTagGenerator.replaceSize(
-                            editedTags,
-                            previousSize: item.size,
-                            newSize: editedSize,
-                          )
-                        : editedTags;
-                    var candidate = item
-                        .withCategory(category, priceKrw: price)
-                        .copyWith(
-                          productName: synchronizedProductName,
-                          size: editedSize,
-                          condition: condition,
-                          userContext: userContextController.text.trim(),
-                          description: synchronizedDescription,
-                          tags: synchronizedTags,
-                        );
-                    final manuallyEdited = <ProductListingField>{
-                      ...item.manuallyEditedFields,
-                      if (productNameWasEdited) ProductListingField.productName,
-                      if (candidate.categoryId != item.categoryId)
-                        ProductListingField.category,
-                      if (candidate.size != item.size) ProductListingField.size,
-                      if (candidate.condition != item.condition)
-                        ProductListingField.condition,
-                      if (descriptionWasEdited) ProductListingField.description,
-                      if (tagsWereEdited) ProductListingField.tags,
-                      if (candidate.priceKrw != item.priceKrw)
-                        ProductListingField.price,
-                    };
-                    candidate = candidate.copyWith(
-                      manuallyEditedFields: manuallyEdited,
-                      autoFillStatus: ProductAutoFillStatus.manualCompleted,
-                      autoFillMessage: '수동 확인을 완료했습니다.',
-                    );
-                    if (!candidate.isExportReady) {
-                      setDialogState(
-                        () => validationMessage =
-                            candidate.validationMessages.first,
-                      );
-                      return;
-                    }
-                    Navigator.of(dialogContext).pop(candidate);
-                  },
-                  child: const Text('저장'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (dialogContext) => EditItemDialog(
+        item: item,
+        categories: categories,
+        workspace: widget.workspace,
+      ),
     );
 
     if (updated != null) {
@@ -619,14 +346,27 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
       return null;
     }
     widget.workspace.markAutoFillRunning(current.id);
+    final cancellationToken = CancellationToken();
+    _activeAutoFillCancellations.add(cancellationToken);
     try {
       final result = await _autoFillAnalyzer
-          .analyze(current, categories)
+          .analyze(
+            current,
+            categories,
+            cancellationToken: cancellationToken,
+          )
           .timeout(
             const Duration(seconds: 90),
-            onTimeout: () => throw const ProductAutoFillException(
-              '자동 입력 분석 시간이 초과되었습니다. 다시 시도해 주세요.',
-            ),
+            onTimeout: () {
+              // Give up waiting AND stop the background work: cancelling
+              // here forces the underlying HTTP client(s) to abort instead
+              // of continuing to run after this Future has already timed
+              // out for the caller.
+              cancellationToken.cancel();
+              throw const ProductAutoFillException(
+                '자동 입력 분석 시간이 초과되었습니다. 다시 시도해 주세요.',
+              );
+            },
           );
       if (result.productGroupId != current.id) {
         throw const ProductAutoFillException('상품 그룹 응답이 일치하지 않습니다.');
@@ -654,6 +394,8 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
         ).showSnackBar(SnackBar(content: Text(message)));
       }
       return message;
+    } finally {
+      _activeAutoFillCancellations.remove(cancellationToken);
     }
   }
 
@@ -850,11 +592,334 @@ class _ProductAnalysisScreenState extends State<ProductAnalysisScreen> {
     if (confirmed) widget.workspace.deleteItem(item.id);
   }
 
+  static final RegExp _thousandsSeparator = RegExp(r'(\d)(?=(\d{3})+(?!\d))');
+
   static String _formatPrice(int price) {
     return price.toString().replaceAllMapped(
-      RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
+      _thousandsSeparator,
       (match) => '${match[1]},',
     );
+  }
+}
+
+/// Standalone [StatefulWidget] for the product edit dialog.
+///
+/// Extracted out of `_editItem` so every [TextEditingController] is owned by
+/// this widget's own state: created once in [initState] and released in
+/// [dispose]. Because disposal is now tied to this widget's own lifecycle
+/// (rather than a closure captured by the parent's `showDialog` callback),
+/// the controllers are guaranteed to outlive the dialog's closing animation
+/// and never get touched by a stray rebuild after the route has been popped.
+class EditItemDialog extends StatefulWidget {
+  const EditItemDialog({
+    super.key,
+    required this.item,
+    required this.categories,
+    required this.workspace,
+  });
+
+  final ProductListing item;
+  final List<BunjangClothingCategory> categories;
+  final ProductAnalysisWorkspace workspace;
+
+  @override
+  State<EditItemDialog> createState() => _EditItemDialogState();
+}
+
+class _EditItemDialogState extends State<EditItemDialog> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _sizeController;
+  late final TextEditingController _userContextController;
+  late final TextEditingController _descriptionController;
+  late final TextEditingController _priceController;
+  late final TextEditingController _tagsController;
+  BunjangClothingCategory? _selectedCategory;
+  late int _condition;
+  String? _validationMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    final item = widget.item;
+    _nameController = TextEditingController(text: item.productName);
+    _sizeController = TextEditingController(text: item.size);
+    _userContextController = TextEditingController(text: item.userContext);
+    _descriptionController = TextEditingController(text: item.description);
+    _priceController = TextEditingController(text: item.priceKrw.toString());
+    _tagsController = TextEditingController(text: item.tags);
+    _selectedCategory = item.categoryId == null
+        ? null
+        : widget.categories.cast<BunjangClothingCategory?>().firstWhere(
+            (category) => category?.categoryId == item.categoryId,
+            orElse: () => null,
+          );
+    _condition = item.condition;
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _sizeController.dispose();
+    _userContextController.dispose();
+    _descriptionController.dispose();
+    _priceController.dispose();
+    _tagsController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final categories = widget.categories;
+    return AlertDialog(
+      title: Text('상품 ${item.displayOrder} 수정'),
+      content: SizedBox(
+        width: 680,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const Key('product-name-field'),
+                controller: _nameController,
+                maxLength: 40,
+                decoration: const InputDecoration(
+                  labelText: '상품명',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: const Key('product-category-field'),
+                initialValue: _selectedCategory?.categoryId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: '카테고리',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final category in categories)
+                    DropdownMenuItem(
+                      value: category.categoryId,
+                      child: Text(
+                        '${category.displayPath} · ${category.categoryId}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (categoryId) {
+                  final selected = categories.firstWhere(
+                    (category) => category.categoryId == categoryId,
+                  );
+                  setState(() {
+                    _selectedCategory = selected;
+                    _priceController.text = widget.workspace
+                        .suggestedPriceFor(
+                          selected,
+                          productType: item.detectedProductType,
+                        )
+                        .toString();
+                  });
+                },
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('product-size-field'),
+                      controller: _sizeController,
+                      decoration: const InputDecoration(
+                        labelText: '사이즈',
+                        helperText: '예: Free, M, XL, 28 · 미확정이면 비워두기',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<int>(
+                      key: const Key('product-condition-field'),
+                      initialValue: _condition,
+                      decoration: const InputDecoration(
+                        labelText: '상품 상태',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 1, child: Text('1 새 상품')),
+                        DropdownMenuItem(value: 2, child: Text('2 사용감 없음')),
+                        DropdownMenuItem(value: 3, child: Text('3 사용감 적음')),
+                        DropdownMenuItem(value: 4, child: Text('4 사용감 많음')),
+                        DropdownMenuItem(value: 5, child: Text('5 고장/파손')),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) {
+                          setState(() => _condition = value);
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('product-price-field'),
+                      controller: _priceController,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: '판매 가격',
+                        suffixText: '원',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('product-user-context-field'),
+                controller: _userContextController,
+                minLines: 2,
+                maxLines: 4,
+                maxLength: 500,
+                decoration: const InputDecoration(
+                  labelText: '상품 추가 정보',
+                  helperText: '브랜드, 성별, 라벨 정보처럼 사진을 보완할 사실만 입력',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('product-description-field'),
+                controller: _descriptionController,
+                minLines: 3,
+                maxLines: 6,
+                maxLength: 2000,
+                decoration: const InputDecoration(
+                  labelText: '상품 설명',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('product-tags-field'),
+                controller: _tagsController,
+                decoration: const InputDecoration(
+                  labelText: '태그',
+                  helperText: '최대 5개, 띄어쓰기로 구분',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (_validationMessage != null) ...[
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _validationMessage!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          key: const Key('save-product-edit-button'),
+          onPressed: _save,
+          child: const Text('저장'),
+        ),
+      ],
+    );
+  }
+
+  void _save() {
+    final item = widget.item;
+    final category = _selectedCategory;
+    final price = int.tryParse(_priceController.text);
+    if (category == null) {
+      setState(() => _validationMessage = '카테고리를 선택해 주세요.');
+      return;
+    }
+    if (price == null) {
+      setState(() => _validationMessage = '올바른 가격을 입력해 주세요.');
+      return;
+    }
+    final editedProductName = _nameController.text.trim();
+    final editedDescription = _descriptionController.text.trim();
+    final editedSize = _sizeController.text.trim();
+    final editedTags = _tagsController.text.trim();
+    final productNameWasEdited = editedProductName != item.productName;
+    final descriptionWasEdited = editedDescription != item.description;
+    final sizeWasEdited = editedSize != item.size;
+    final tagsWereEdited = editedTags != item.tags;
+    final synchronizedProductName = !productNameWasEdited && sizeWasEdited
+        ? ProductDescriptionComposer.replaceTitleSize(
+            editedProductName,
+            previousSize: item.size,
+            newSize: editedSize,
+          )
+        : editedProductName;
+    var synchronizedDescription = descriptionWasEdited
+        ? editedDescription
+        : ProductDescriptionComposer.replacePrice(item.description, price);
+    if (!descriptionWasEdited && sizeWasEdited) {
+      synchronizedDescription = ProductDescriptionComposer.replaceSize(
+        synchronizedDescription,
+        previousSize: item.size,
+        newSize: editedSize,
+      );
+    }
+    final synchronizedTags =
+        !tagsWereEdited &&
+            sizeWasEdited &&
+            !item.manuallyEditedFields.contains(ProductListingField.tags)
+        ? ProductTagGenerator.replaceSize(
+            editedTags,
+            previousSize: item.size,
+            newSize: editedSize,
+          )
+        : editedTags;
+    var candidate = item.withCategory(category, priceKrw: price).copyWith(
+      productName: synchronizedProductName,
+      size: editedSize,
+      condition: _condition,
+      userContext: _userContextController.text.trim(),
+      description: synchronizedDescription,
+      tags: synchronizedTags,
+    );
+    final manuallyEdited = <ProductListingField>{
+      ...item.manuallyEditedFields,
+      if (productNameWasEdited) ProductListingField.productName,
+      if (candidate.categoryId != item.categoryId)
+        ProductListingField.category,
+      if (candidate.size != item.size) ProductListingField.size,
+      if (candidate.condition != item.condition)
+        ProductListingField.condition,
+      if (descriptionWasEdited) ProductListingField.description,
+      if (tagsWereEdited) ProductListingField.tags,
+      if (candidate.priceKrw != item.priceKrw) ProductListingField.price,
+    };
+    candidate = candidate.copyWith(
+      manuallyEditedFields: manuallyEdited,
+      autoFillStatus: ProductAutoFillStatus.manualCompleted,
+      autoFillMessage: '수동 확인을 완료했습니다.',
+    );
+    if (!candidate.isExportReady) {
+      setState(() => _validationMessage = candidate.validationMessages.first);
+      return;
+    }
+    Navigator.of(context).pop(candidate);
   }
 }
 
