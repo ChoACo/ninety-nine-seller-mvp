@@ -46,9 +46,11 @@ $detectors = @(
 )
 $fixtureMarkers = @(
     'local-test-',
+    'test-local-',
     'report-refresh-token-at-least-',
     'short-lived-access-token-at-least-',
-    'REPLACE_WITH_'
+    'REPLACE_WITH_',
+    'sk-or-v1-test-'
 )
 
 Push-Location $resolvedRoot
